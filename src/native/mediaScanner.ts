@@ -38,6 +38,32 @@ export interface MadaMediaStorePluginInterface {
     orientation: 'landscape' | 'portrait' | 'unlock';
   }): Promise<{ orientation: string }>;
   setImmersiveMode?(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
+  moveToTrash?(options: {
+    id?: string;
+    filePath?: string;
+    uri?: string;
+  }): Promise<{
+    moved: boolean;
+    mode: 'staged' | 'metadata-hide';
+    originalPath: string;
+    trashPath: string;
+    uri: string;
+  }>;
+  restoreFromTrash?(options: {
+    trashPath?: string;
+    originalPath?: string;
+  }): Promise<{
+    restored: boolean;
+    filePath: string;
+    uri: string;
+  }>;
+  permanentlyDeleteMedia?(options: {
+    trashPath?: string;
+    originalPath?: string;
+    uri?: string;
+  }): Promise<{
+    deleted: boolean;
+  }>;
   deleteMedia?(options: { uris: string[] }): Promise<{ deletedCount: number }>;
   deleteMediaFile?(options: { filePath?: string; uri?: string }): Promise<{
     deleted: boolean;
@@ -174,6 +200,106 @@ export async function setNativeImmersiveMode(enabled: boolean): Promise<void> {
     await MadaMediaStore.setImmersiveMode({ enabled });
   } catch {
     // Ignore unsupported immersive mode errors
+  }
+}
+
+export async function moveNativeMediaToTrash(options: {
+  id: string;
+  filePath?: string;
+  uri: string;
+}): Promise<{
+  moved: boolean;
+  mode: 'staged' | 'metadata-hide';
+  originalPath: string;
+  trashPath: string;
+  uri: string;
+}> {
+  const fallback = {
+    moved: false,
+    mode: 'metadata-hide' as const,
+    originalPath: options.filePath || '',
+    trashPath: '',
+    uri: options.uri,
+  };
+
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.moveToTrash !== 'function' ||
+    (!options.filePath && options.uri.startsWith('blob:'))
+  ) {
+    return fallback;
+  }
+
+  try {
+    const res = await MadaMediaStore.moveToTrash({
+      id: options.id,
+      filePath: options.filePath,
+      uri: options.uri,
+    });
+    return {
+      moved: Boolean(res.moved),
+      mode: res.mode === 'staged' ? 'staged' : 'metadata-hide',
+      originalPath: res.originalPath || options.filePath || '',
+      trashPath: res.trashPath || '',
+      uri: res.uri ? Capacitor.convertFileSrc(res.uri) : options.uri,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function restoreNativeMediaFromTrash(options: {
+  trashPath?: string;
+  originalPath?: string;
+}): Promise<{ restored: boolean; filePath: string; uri: string }> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.restoreFromTrash !== 'function') {
+    return {
+      restored: true,
+      filePath: options.originalPath || '',
+      uri: '',
+    };
+  }
+
+  try {
+    const res = await MadaMediaStore.restoreFromTrash({
+      trashPath: options.trashPath || '',
+      originalPath: options.originalPath || '',
+    });
+    return {
+      restored: Boolean(res.restored),
+      filePath: res.filePath || options.originalPath || '',
+      uri: res.uri ? Capacitor.convertFileSrc(res.uri) : '',
+    };
+  } catch {
+    return {
+      restored: false,
+      filePath: options.originalPath || '',
+      uri: '',
+    };
+  }
+}
+
+export async function permanentlyDeleteNativeMedia(options: {
+  trashPath?: string;
+  originalPath?: string;
+  uri?: string;
+}): Promise<boolean> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.permanentlyDeleteMedia !== 'function') {
+    return false;
+  }
+  if (!options.trashPath && !options.originalPath && options.uri?.startsWith('blob:')) {
+    return false;
+  }
+
+  try {
+    const res = await MadaMediaStore.permanentlyDeleteMedia({
+      trashPath: options.trashPath || '',
+      originalPath: options.originalPath || '',
+      uri: options.uri || '',
+    });
+    return Boolean(res.deleted);
+  } catch {
+    return false;
   }
 }
 

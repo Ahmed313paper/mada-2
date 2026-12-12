@@ -62,6 +62,14 @@ import {
 import { DEFAULT_AUDIO_DSP_STATE } from './utils/audioWavTrimmer';
 import { parseMadaBackup, serializeMadaBackup } from './utils/settingsBackup';
 import {
+  TrashedMediaItem,
+  createTrashedMediaItem,
+  isItemTrashed,
+  loadTrashedItems,
+  partitionExpiredTrashItems,
+  saveTrashedItems,
+} from './utils/trashStorage';
+import {
   buildPlaylistIdsMap,
   deleteMediaFromStore,
   duplicateMediaInStore,
@@ -74,7 +82,10 @@ import {
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
   moveNativeMediaFiles,
+  moveNativeMediaToTrash,
+  permanentlyDeleteNativeMedia,
   renameNativeMediaFile,
+  restoreNativeMediaFromTrash,
   scanDeviceMedia,
 } from './native/mediaScanner';
 import { useBackGuard } from './hooks/useBackGuard';
@@ -205,6 +216,9 @@ export default function App() {
   const [lastWatchedByFolder, setLastWatchedByFolder] = useState<Record<string, string>>(() =>
     loadJson<Record<string, string>>(STORAGE_KEYS.lastWatched, {})
   );
+  const [trashItems, setTrashItems] = useState<TrashedMediaItem[]>(() => loadTrashedItems());
+  const trashItemsRef = useRef<TrashedMediaItem[]>(trashItems);
+  trashItemsRef.current = trashItems;
 
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
@@ -358,6 +372,50 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.lastWatched, JSON.stringify(lastWatchedByFolder));
   }, [lastWatchedByFolder]);
+
+  useEffect(() => {
+    saveTrashedItems(trashItems);
+  }, [trashItems]);
+
+  // Silent 24-hour Recycle Bin auto-purge
+  const purgeExpiredTrash = useCallback(async () => {
+    const current = trashItemsRef.current;
+    if (current.length === 0) return;
+
+    const { active, expired } = partitionExpiredTrashItems(current, Date.now());
+    if (expired.length === 0) return;
+
+    setTrashItems(active);
+    saveTrashedItems(active);
+
+    const expiredIds = new Set(expired.map((e) => e.id));
+    setMediaItems((prev) => prev.filter((m) => !expiredIds.has(m.id)));
+    void deleteMediaFromStore(Array.from(expiredIds));
+
+    for (const entry of expired) {
+      if (entry.uri.startsWith('blob:')) {
+        URL.revokeObjectURL(entry.uri);
+      }
+      if (entry.originalItem.uri.startsWith('blob:') && entry.originalItem.uri !== entry.uri) {
+        URL.revokeObjectURL(entry.originalItem.uri);
+      }
+      await permanentlyDeleteNativeMedia({
+        trashPath: entry.trashPath,
+        originalPath: entry.originalPath,
+        uri: entry.uri,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void purgeExpiredTrash();
+  }, [purgeExpiredTrash]);
+
+  useEffect(() => {
+    if (activeTab === 'settings' || settingsSheet === 'recycle_bin') {
+      void purgeExpiredTrash();
+    }
+  }, [activeTab, settingsSheet, purgeExpiredTrash]);
 
   // Sync shared <audio> element with miniPlayer state
   useEffect(() => {
@@ -609,14 +667,19 @@ export default function App() {
     { getCapacitorApp }
   );
 
+  const nonTrashedMediaItems = useMemo(
+    () => mediaItems.filter((item) => !isItemTrashed(item, trashItems)),
+    [mediaItems, trashItems]
+  );
+
   const visibleMediaItems = useMemo(
     () =>
       filterVisibleMediaItems(
-        mediaItems,
+        nonTrashedMediaItems,
         hiddenFolderPaths,
         gestureSettings.showHiddenAndNomedia
       ),
-    [mediaItems, hiddenFolderPaths, gestureSettings.showHiddenAndNomedia]
+    [nonTrashedMediaItems, hiddenFolderPaths, gestureSettings.showHiddenAndNomedia]
   );
 
   const sortedFolders = useMemo(() => {
@@ -961,6 +1024,181 @@ export default function App() {
     }
     setActiveVideo(item);
   };
+
+  const handleDeleteAndNext = useCallback(
+    async (targetVideo: MediaItem) => {
+      const initialEntry = createTrashedMediaItem(targetVideo);
+
+      setTrashItems((prev) => [
+        initialEntry,
+        ...prev.filter((entry) => entry.id !== targetVideo.id),
+      ]);
+
+      setResumeState((prev) => (prev?.mediaId === targetVideo.id ? null : prev));
+      setLastWatchedByFolder((prev) => {
+        if (prev[targetVideo.folderPath] !== targetVideo.id) return prev;
+        const next = { ...prev };
+        delete next[targetVideo.folderPath];
+        return next;
+      });
+
+      const queueItems = activePlaylistQueue?.items || [];
+      const currentIdx = activePlaylistQueue?.index ?? 0;
+      const remainingItems = queueItems.filter(
+        (v) => v.id !== targetVideo.id && !isItemTrashed(v, trashItemsRef.current)
+      );
+
+      if (remainingItems.length > 0 && activePlaylistQueue) {
+        const nextIndex = currentIdx < remainingItems.length ? currentIdx : 0;
+        const nextVideo = remainingItems[nextIndex];
+        setActivePlaylistQueue({
+          ...activePlaylistQueue,
+          items: remainingItems,
+          index: nextIndex,
+        });
+        setLastWatchedByFolder((prev) => ({
+          ...prev,
+          [nextVideo.folderPath]: nextVideo.id,
+        }));
+        if (gestureSettings.autoResumeEnabled) {
+          const perFileSaved = perFileResumeMap[nextVideo.id];
+          setActiveVideoInitial(perFileSaved || null);
+        } else {
+          setActiveVideoInitial(null);
+        }
+        setActiveVideo(nextVideo);
+      } else {
+        setVideoDrawerSubModal('none');
+        setVideoPlayerPopover('none');
+        setActiveVideo(null);
+        setActivePlaylistQueue(null);
+        triggerImportToast(t.trash.movedLastVideoToast);
+      }
+
+      // Stage file natively in mada_trash (falls back cleanly to metadata-hide on scoped storage)
+      const nativeMove = await moveNativeMediaToTrash({
+        id: targetVideo.id,
+        filePath: targetVideo.filePath,
+        uri: targetVideo.uri,
+      });
+
+      if (nativeMove.moved || nativeMove.trashPath) {
+        const finalizedEntry = createTrashedMediaItem(
+          targetVideo,
+          nativeMove,
+          initialEntry.trashedAt
+        );
+        setTrashItems((prev) =>
+          prev.map((entry) => (entry.id === targetVideo.id ? finalizedEntry : entry))
+        );
+      }
+    },
+    [
+      activePlaylistQueue,
+      gestureSettings.autoResumeEnabled,
+      perFileResumeMap,
+      t.trash.movedLastVideoToast,
+      triggerImportToast,
+    ]
+  );
+
+  const handleRestoreTrashItem = useCallback(
+    async (entry: TrashedMediaItem) => {
+      const restored = await restoreNativeMediaFromTrash({
+        trashPath: entry.trashPath,
+        originalPath: entry.originalPath,
+      });
+
+      setTrashItems((prev) => prev.filter((item) => item.id !== entry.id));
+
+      const restoredMediaItem: MediaItem = {
+        ...entry.originalItem,
+        filePath: restored.filePath || entry.originalItem.filePath,
+        uri: restored.uri || entry.originalItem.uri,
+      };
+
+      setMediaItems((prev) => {
+        const exists = prev.some((m) => m.id === restoredMediaItem.id);
+        if (exists) {
+          return prev.map((m) =>
+            m.id === restoredMediaItem.id
+              ? {
+                  ...m,
+                  ...restoredMediaItem,
+                  uri: restored.uri || m.uri || restoredMediaItem.uri,
+                }
+              : m
+          );
+        }
+        return [restoredMediaItem, ...prev];
+      });
+
+      triggerImportToast(t.trash.restoredToast);
+    },
+    [t.trash.restoredToast, triggerImportToast]
+  );
+
+  const handlePermanentlyDeleteTrashItem = useCallback(
+    async (entry: TrashedMediaItem) => {
+      setTrashItems((prev) => prev.filter((item) => item.id !== entry.id));
+      setMediaItems((prev) => prev.filter((m) => m.id !== entry.id));
+      setVideoPlaylists((prev) =>
+        prev.map((pl) => ({
+          ...pl,
+          videoIds: pl.videoIds.filter((id) => id !== entry.id),
+        }))
+      );
+      void deleteMediaFromStore([entry.id]);
+
+      if (entry.uri.startsWith('blob:')) {
+        URL.revokeObjectURL(entry.uri);
+      }
+      if (entry.originalItem.uri.startsWith('blob:') && entry.originalItem.uri !== entry.uri) {
+        URL.revokeObjectURL(entry.originalItem.uri);
+      }
+
+      await permanentlyDeleteNativeMedia({
+        trashPath: entry.trashPath,
+        originalPath: entry.originalPath,
+        uri: entry.uri,
+      });
+
+      triggerImportToast(t.trash.permanentlyDeletedToast);
+    },
+    [t.trash.permanentlyDeletedToast, triggerImportToast]
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    const snapshot = [...trashItemsRef.current];
+    if (snapshot.length === 0) return;
+
+    const idsToRemove = new Set(snapshot.map((e) => e.id));
+    setTrashItems([]);
+    setMediaItems((prev) => prev.filter((m) => !idsToRemove.has(m.id)));
+    setVideoPlaylists((prev) =>
+      prev.map((pl) => ({
+        ...pl,
+        videoIds: pl.videoIds.filter((id) => !idsToRemove.has(id)),
+      }))
+    );
+    void deleteMediaFromStore(Array.from(idsToRemove));
+
+    for (const entry of snapshot) {
+      if (entry.uri.startsWith('blob:')) {
+        URL.revokeObjectURL(entry.uri);
+      }
+      if (entry.originalItem.uri.startsWith('blob:') && entry.originalItem.uri !== entry.uri) {
+        URL.revokeObjectURL(entry.originalItem.uri);
+      }
+      await permanentlyDeleteNativeMedia({
+        trashPath: entry.trashPath,
+        originalPath: entry.originalPath,
+        uri: entry.uri,
+      });
+    }
+
+    triggerImportToast(t.trash.emptiedTrashToast);
+  }, [t.trash.emptiedTrashToast, triggerImportToast]);
 
   const syncPlaylistIdsToStore = useCallback(
     (nextPlaylists: VideoPlaylist[]) => {
@@ -1665,9 +1903,17 @@ export default function App() {
                 language={language}
                 gestureSettings={gestureSettings}
                 hiddenFolderPaths={hiddenFolderPaths}
-                mediaItems={mediaItems}
+                mediaItems={nonTrashedMediaItems}
+                trashItems={trashItems}
                 activeSheet={settingsSheet}
                 onSetActiveSheet={setSettingsSheet}
+                onOpenRecycleBin={() => {
+                  void purgeExpiredTrash();
+                  setSettingsSheet('recycle_bin');
+                }}
+                onRestoreTrashItem={handleRestoreTrashItem}
+                onPermanentlyDeleteTrashItem={handlePermanentlyDeleteTrashItem}
+                onEmptyTrash={handleEmptyTrash}
                 onChangeTheme={setTheme}
                 onChangeLanguage={setLanguage}
                 onChangeGestureSettings={setGestureSettings}
@@ -1880,6 +2126,7 @@ export default function App() {
             mode: 'background-video',
           });
         }}
+        onDeleteAndNext={handleDeleteAndNext}
         onHeadsetDisconnectPause={triggerHeadsetToast}
         onClose={() => {
           setVideoDrawerSubModal('none');

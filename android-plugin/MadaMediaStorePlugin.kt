@@ -380,6 +380,183 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun moveToTrash(call: PluginCall) {
+        val rawFilePath = call.getString("filePath")
+        val rawUri = call.getString("uri")
+        val rawId = call.getString("id") ?: "media"
+        val sourceFile = resolveSourceFile(rawFilePath, rawUri)
+
+        if (sourceFile == null || !sourceFile.exists()) {
+            val fallback = JSObject()
+            fallback.put("moved", false)
+            fallback.put("mode", "metadata-hide")
+            fallback.put("originalPath", rawFilePath ?: "")
+            fallback.put("trashPath", "")
+            fallback.put("uri", rawUri ?: "")
+            call.resolve(fallback)
+            return
+        }
+
+        val trashDir = context.getExternalFilesDir("mada_trash")
+            ?: File(context.filesDir, "mada_trash")
+        if (!trashDir.exists()) {
+            trashDir.mkdirs()
+        }
+        try {
+            val nomedia = File(trashDir, ".nomedia")
+            if (!nomedia.exists()) {
+                nomedia.createNewFile()
+            }
+        } catch (_: Exception) {
+            // Best-effort .nomedia marker
+        }
+
+        val safeId = rawId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val stagedName = "${safeId}_${System.currentTimeMillis()}_${sourceFile.name}"
+        val destFile = uniqueTargetFile(trashDir, stagedName)
+        val originalPath = sourceFile.absolutePath
+
+        try {
+            val moved = sourceFile.renameTo(destFile) || copyAndDelete(sourceFile, destFile)
+            if (moved && destFile.exists()) {
+                // Remove old MediaStore entry so it disappears from system galleries immediately
+                try {
+                    val resolver = context.contentResolver
+                    val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                    val args = arrayOf(originalPath)
+                    resolver.delete(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, selection, args)
+                    resolver.delete(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, selection, args)
+                } catch (_: Exception) {
+                    // Ignore MediaStore cleanup restrictions
+                }
+                scanMediaPaths(arrayOf(originalPath))
+
+                val result = JSObject()
+                result.put("moved", true)
+                result.put("mode", "staged")
+                result.put("originalPath", originalPath)
+                result.put("trashPath", destFile.absolutePath)
+                result.put("uri", Uri.fromFile(destFile).toString())
+                call.resolve(result)
+                return
+            }
+        } catch (_: Exception) {
+            // Fall through to scoped-storage metadata-hide fallback
+            if (destFile.exists() && sourceFile.exists()) {
+                try {
+                    destFile.delete()
+                } catch (_: Exception) {
+                    // Ignore cleanup error
+                }
+            }
+        }
+
+        val fallback = JSObject()
+        fallback.put("moved", false)
+        fallback.put("mode", "metadata-hide")
+        fallback.put("originalPath", originalPath)
+        fallback.put("trashPath", "")
+        fallback.put("uri", rawUri ?: Uri.fromFile(sourceFile).toString())
+        call.resolve(fallback)
+    }
+
+    @PluginMethod
+    fun restoreFromTrash(call: PluginCall) {
+        val trashPath = (call.getString("trashPath") ?: "").trim()
+        val originalPath = (call.getString("originalPath") ?: "").trim()
+
+        if (trashPath.isEmpty()) {
+            val existingFile = if (originalPath.isNotEmpty()) File(originalPath) else null
+            if (existingFile != null && existingFile.exists()) {
+                scanMediaPaths(arrayOf(existingFile.absolutePath))
+            }
+            val result = JSObject()
+            result.put("restored", true)
+            result.put("filePath", originalPath)
+            result.put("uri", if (existingFile != null) Uri.fromFile(existingFile).toString() else "")
+            call.resolve(result)
+            return
+        }
+
+        val stagedFile = File(trashPath)
+        if (!stagedFile.exists()) {
+            val fallbackOrig = if (originalPath.isNotEmpty()) File(originalPath) else null
+            val result = JSObject()
+            result.put("restored", fallbackOrig?.exists() == true)
+            result.put("filePath", originalPath)
+            result.put("uri", if (fallbackOrig != null && fallbackOrig.exists()) Uri.fromFile(fallbackOrig).toString() else "")
+            call.resolve(result)
+            return
+        }
+
+        val desiredTarget = if (originalPath.isNotEmpty()) {
+            File(originalPath)
+        } else {
+            val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            File(moviesDir, stagedFile.name)
+        }
+        val parentDir = desiredTarget.parentFile
+            ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        if (!parentDir.exists()) {
+            parentDir.mkdirs()
+        }
+
+        val destFile = if (desiredTarget.exists()) {
+            uniqueTargetFile(parentDir, desiredTarget.name)
+        } else {
+            desiredTarget
+        }
+
+        try {
+            val restored = stagedFile.renameTo(destFile) || copyAndDelete(stagedFile, destFile)
+            if (restored && destFile.exists()) {
+                scanMediaPaths(arrayOf(destFile.absolutePath))
+                val result = JSObject()
+                result.put("restored", true)
+                result.put("filePath", destFile.absolutePath)
+                result.put("uri", Uri.fromFile(destFile).toString())
+                call.resolve(result)
+            } else {
+                call.reject("Unable to restore video file from trash")
+            }
+        } catch (ex: Exception) {
+            call.reject("Failed to restore media from trash: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    @PluginMethod
+    fun permanentlyDeleteMedia(call: PluginCall) {
+        val trashPath = (call.getString("trashPath") ?: "").trim()
+        val originalPath = (call.getString("originalPath") ?: "").trim()
+        val rawUri = (call.getString("uri") ?: "").trim()
+
+        var deleted = false
+
+        if (trashPath.isNotEmpty()) {
+            val stagedFile = File(trashPath)
+            if (stagedFile.exists()) {
+                deleted = stagedFile.delete() || deleted
+            }
+        }
+
+        val originalFile = resolveSourceFile(originalPath.ifEmpty { null }, rawUri.ifEmpty { null })
+        if (originalFile != null && (originalFile.exists() || originalPath.isNotEmpty())) {
+            deleted = deleteSingleLocalFile(originalFile) || deleted
+        } else if (rawUri.startsWith("content://")) {
+            try {
+                val rows = context.contentResolver.delete(Uri.parse(rawUri), null, null)
+                if (rows > 0) deleted = true
+            } catch (_: Exception) {
+                // Ignore content delete failures
+            }
+        }
+
+        val result = JSObject()
+        result.put("deleted", deleted)
+        call.resolve(result)
+    }
+
+    @PluginMethod
     fun setScreenOrientation(call: PluginCall) {
         val orientation = (call.getString("orientation") ?: "unlock").lowercase()
         val targetActivity = activity

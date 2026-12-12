@@ -102,6 +102,7 @@ export type PlayerPopoverKind =
 
 export type PlayerDrawerSubModal =
   | 'none'
+  | 'delete_next'
   | 'playlists'
   | 'speed_ff'
   | 'aspect'
@@ -137,6 +138,7 @@ interface VideoPlayerModalProps {
   onSelectPlaylistIndex?: (index: number) => void;
   onPlayStreamFromPlayer?: (url: string, title?: string) => void;
   onMinimizeToMiniPlayer: (item: MediaItem, currentTime: number, rate: number) => void;
+  onDeleteAndNext?: (item: MediaItem) => Promise<void> | void;
   onHeadsetDisconnectPause?: () => void;
   onClose: () => void;
 }
@@ -271,6 +273,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   onSelectPlaylistIndex,
   onPlayStreamFromPlayer,
   onMinimizeToMiniPlayer,
+  onDeleteAndNext,
   onHeadsetDisconnectPause,
   onClose,
 }) => {
@@ -386,6 +389,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const noticeTimerRef = useRef<number | null>(null);
   const unlockTimerRef = useRef<number | null>(null);
   const restoreOrientationTimerRef = useRef<number | null>(null);
+  const wasPlayingBeforeDeleteConfirmRef = useRef(false);
+  const suppressControlsOnNextItemRef = useRef(false);
 
   // Pointer / multi-touch gesture refs
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -629,7 +634,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setQuickStreamError(null);
     setBookmarkLabelInput('');
     setNewPlaylistNameInput('');
-    setControlsVisible(true);
+    if (suppressControlsOnNextItemRef.current) {
+      suppressControlsOnNextItemRef.current = false;
+      setControlsVisible(false);
+    } else {
+      setControlsVisible(true);
+    }
     setIsHudInteracting(false);
     appliedInitialSeekRef.current = false;
     const startSec = initialState?.positionSec ?? 0;
@@ -1137,6 +1147,37 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     onChangeDrawerSubModal?.(target);
   };
 
+  const handleOpenDeleteNextConfirm = () => {
+    const el = videoRef.current;
+    wasPlayingBeforeDeleteConfirmRef.current = Boolean(el && !el.paused);
+    if (el && !el.paused) {
+      el.pause();
+      setIsPlaying(false);
+    }
+    openDrawerSubModal('delete_next');
+  };
+
+  const handleCancelDeleteNext = () => {
+    onChangeDrawerSubModal?.('none');
+    if (wasPlayingBeforeDeleteConfirmRef.current) {
+      wasPlayingBeforeDeleteConfirmRef.current = false;
+      const el = videoRef.current;
+      if (el && el.paused) {
+        fadeInAndPlayVideo(el);
+      }
+    }
+  };
+
+  const handleConfirmDeleteNext = () => {
+    if (!item) return;
+    wasPlayingBeforeDeleteConfirmRef.current = false;
+    suppressControlsOnNextItemRef.current = true;
+    onChangeDrawerSubModal?.('none');
+    onChangePopover('none');
+    setControlsVisible(false);
+    void onDeleteAndNext?.(item);
+  };
+
   const handleSaveBookmark = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!item) return;
@@ -1622,15 +1663,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         )}
 
-        {/* Long-Press Speed Boost Pill */}
+        {/* Compact Top-Left 2x Speed Badge (40% Transparent Adaptive Gray) */}
         {isBoosted && (
           <div
             data-testid="player-boost-pill"
-            className="pointer-events-none absolute top-16 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-30 px-4 py-1.5 rounded-full bg-emerald-600/95 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-emerald-950/60 border border-emerald-300/40"
+            dir="ltr"
+            className="pointer-events-none absolute z-30 px-2.5 py-1 rounded-full bg-[rgba(115,115,122,0.60)] dark:bg-[rgba(36,36,40,0.60)] backdrop-blur-[8px] border border-white/[0.14] text-[rgba(255,255,255,0.88)] text-xs font-semibold tabular-nums tracking-tight leading-none transition-all duration-150"
+            style={{
+              top: 'max(1rem, env(safe-area-inset-top))',
+              left: 'max(1rem, env(safe-area-inset-left))',
+            }}
           >
-            <Zap className="w-3.5 h-3.5 fill-white" />
-            <span className="font-mono-num">{gestureSettings.longPressSpeed}x</span>
-            <span>{t.player.boostActive}</span>
+            {gestureSettings.longPressSpeed}x
           </div>
         )}
 
@@ -1945,7 +1989,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </div>
 
               <div className="grid grid-cols-4 gap-y-5 gap-x-2">
-                {/* 1. Playlists */}
+                {/* 1. Delete & Next (First Top-Right Item) */}
+                {onDeleteAndNext && (
+                  <button
+                    type="button"
+                    data-testid="drawer-item-delete-next"
+                    onClick={handleOpenDeleteNextConfirm}
+                    className="flex flex-col items-center focus-visible:outline-none"
+                  >
+                    <span className="w-12 h-12 rounded-full bg-rose-500/15 hover:bg-rose-500/30 active:scale-95 border border-rose-500/40 text-rose-400 flex items-center justify-center mx-auto transition-all">
+                      <Trash2 className="w-5 h-5" />
+                    </span>
+                    <span className="text-[11px] text-rose-300 text-center mt-1.5 leading-tight font-medium">
+                      {t.player.drawerDeleteNext}
+                    </span>
+                  </button>
+                )}
+
+                {/* 2. Playlists */}
                 <button
                   type="button"
                   data-testid="drawer-item-playlists"
@@ -2716,17 +2777,73 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       )}
 
-      {/* MIRVA DRAWER SUB-MODALS (Playlists, Speed FF, Aspect, Web Stream, Bookmarks, Sleep Timer, Info) */}
+      {/* MIRVA DRAWER SUB-MODALS (Delete & Next, Playlists, Speed FF, Aspect, Web Stream, Bookmarks, Sleep Timer, Info) */}
       {!isLocked && drawerSubModal !== 'none' && (
         <div
           data-testid={`player-submodal-${drawerSubModal}`}
           className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
-          onClick={() => onChangeDrawerSubModal?.('none')}
+          onClick={() => {
+            if (drawerSubModal === 'delete_next') {
+              handleCancelDeleteNext();
+            } else {
+              onChangeDrawerSubModal?.('none');
+            }
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[82vh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-white/15 p-5 space-y-4 text-white shadow-2xl"
+            className="w-full max-w-md max-h-[82vh] overflow-y-auto mada-scroll-container rounded-2xl bg-zinc-950/95 border border-white/15 p-5 space-y-4 text-white shadow-2xl"
           >
+            {/* 0. Delete & Next Confirmation Dialog */}
+            {drawerSubModal === 'delete_next' && (
+              <div data-testid="delete-next-confirm-dialog" className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold flex items-center gap-2 text-rose-400">
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>{t.player.drawerDeleteNext}</span>
+                  </h4>
+                  <button
+                    type="button"
+                    data-testid="btn-close-submodal"
+                    onClick={handleCancelDeleteNext}
+                    aria-label={t.player.close}
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.06] border border-white/10 px-3.5 py-2.5">
+                  <p className="text-xs font-semibold text-white/95 line-clamp-2 leading-relaxed">
+                    {item.title}
+                  </p>
+                </div>
+
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                  {t.player.deleteNextConfirmPrompt}
+                </p>
+
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    data-testid="btn-confirm-delete-next"
+                    onClick={handleConfirmDeleteNext}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-[0.98] text-white text-sm font-bold transition-all"
+                  >
+                    {t.player.confirmYes}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-cancel-delete-next"
+                    onClick={handleCancelDeleteNext}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-sm font-semibold transition-colors"
+                  >
+                    {t.player.confirmNo}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* 1. Playlists Modal */}
             {drawerSubModal === 'playlists' && (
               <div className="space-y-4">

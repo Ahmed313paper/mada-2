@@ -202,6 +202,10 @@ export interface Translations {
     resolutionLabel: string;
     formatLabel: string;
     drawerTitle: string;
+    drawerDeleteNext: string;
+    deleteNextConfirmPrompt: string;
+    confirmYes: string;
+    confirmNo: string;
     drawerPlaylists: string;
     drawerSpeedFF: string;
     drawerAspect: string;
@@ -344,6 +348,8 @@ export interface Translations {
       autoResume: string;
       rescanStorage: string;
       rescanStorageSub: string;
+      recycleBin: string;
+      recycleBinSub: string;
       jsonBackup: string;
       jsonBackupSub: string;
       themeLabel: string;
@@ -373,6 +379,8 @@ export interface Translations {
       rescanned: (n: number) => string;
       updatingSw: string;
       updatedSw: string;
+      recycleBinEmpty: string;
+      recycleBinSummary: (count: number, sizeStr: string) => string;
     };
     folderFilterModal: {
       title: string;
@@ -446,6 +454,20 @@ export interface Translations {
     footerVersionTitle: string;
     footerDescription: string;
     footerMirvaSignature: string;
+  };
+  trash: {
+    title: string;
+    retentionNote: string;
+    emptyStateTitle: string;
+    emptyStateDesc: string;
+    restoreBtn: string;
+    deletePermanentlyBtn: string;
+    emptyTrashNowBtn: string;
+    emptyTrashConfirmPrompt: string;
+    movedLastVideoToast: string;
+    restoredToast: string;
+    permanentlyDeletedToast: string;
+    emptiedTrashToast: string;
   };
 }
 
@@ -661,6 +683,10 @@ const AR: Translations = {
     resolutionLabel: 'الدقة',
     formatLabel: 'التنسيق',
     drawerTitle: 'قائمة الخيارات',
+    drawerDeleteNext: 'حذف والتالي',
+    deleteNextConfirmPrompt: 'هل أنت متأكد من نقل هذا الفيديو إلى سلة المهملات والانتقال للتالي؟',
+    confirmYes: 'نعم',
+    confirmNo: 'لا',
     drawerPlaylists: 'قوائم التشغيل',
     drawerSpeedFF: 'سرعة الضغطة',
     drawerAspect: 'أبعاد العرض',
@@ -805,6 +831,8 @@ const AR: Translations = {
       autoResume: 'سلوك الاستئناف',
       rescanStorage: 'إعادة فحص ذاكرة الجهاز',
       rescanStorageSub: 'فحص شامل للملفات من 0.1 ثانية إلى عدة ساعات',
+      recycleBin: 'سلة المهملات',
+      recycleBinSub: 'تحفظ الفيديوهات المحذوفة لمدة 24 ساعة ثم تُحذف نهائياً',
       jsonBackup: 'النسخ الاحتياطي للإعدادات والمفضلة (JSON)',
       jsonBackupSub: 'تصدير أو استيراد المجلدات المثبّتة، إعدادات EQ، ومواقع التوقف',
       themeLabel: 'المظهر (Theme)',
@@ -834,6 +862,9 @@ const AR: Translations = {
       rescanned: (n) => `تم تحديث ${n} ملف`,
       updatingSw: 'جارٍ التحديث...',
       updatedSw: 'تم التحديث إلى أحدث نسخة',
+      recycleBinEmpty: 'فارغة',
+      recycleBinSummary: (count, sizeStr) =>
+        `${count === 1 ? 'فيديو واحد' : count === 2 ? '2 فيديوهات' : count <= 10 ? `${count} فيديوهات` : `${count} فيديو`} • ${sizeStr}`,
     },
     folderFilterModal: {
       title: 'تصفية المجلدات وملفات (.nomedia)',
@@ -914,6 +945,20 @@ const AR: Translations = {
     footerDescription:
       'من تطوير MIRVA (ميرفا) — مشغّل وسائط واستوديو صوتي محلي بالكامل بدون سحابة أو تتبع.',
     footerMirvaSignature: 'MIRVA • ميرفا',
+  },
+  trash: {
+    title: 'سلة المهملات',
+    retentionNote: 'تحفظ الفيديوهات المحذوفة لمدة 24 ساعة ثم تُحذف نهائياً',
+    emptyStateTitle: 'سلة المهملات فارغة',
+    emptyStateDesc: 'الفيديوهات التي تنقلها إلى سلة المهملات تظهر هنا ويمكن استعادتها خلال 24 ساعة.',
+    restoreBtn: 'استعادة',
+    deletePermanentlyBtn: 'حذف نهائي',
+    emptyTrashNowBtn: 'إفراغ السلة الآن',
+    emptyTrashConfirmPrompt: 'هل أنت متأكد من حذف جميع الفيديوهات في سلة المهملات نهائياً؟ لا يمكن التراجع عن هذا الإجراء.',
+    movedLastVideoToast: 'تم نقل آخر فيديو إلى سلة المهملات',
+    restoredToast: 'تمت استعادة الفيديو إلى مجلده الأصلي',
+    permanentlyDeletedToast: 'تم حذف الفيديو نهائياً',
+    emptiedTrashToast: 'تم إفراغ سلة المهملات نهائياً',
   },
 };
 
@@ -1129,6 +1174,10 @@ const EN: Translations = {
     resolutionLabel: 'Resolution',
     formatLabel: 'Format',
     drawerTitle: 'Player Menu',
+    drawerDeleteNext: 'Delete & Next',
+    deleteNextConfirmPrompt: 'Are you sure you want to move this video to the Recycle Bin and play the next one?',
+    confirmYes: 'Yes',
+    confirmNo: 'No',
     drawerPlaylists: 'Playlists',
     drawerSpeedFF: 'Speed FF',
     drawerAspect: 'Aspect Ratio',
@@ -1273,6 +1322,8 @@ const EN: Translations = {
       autoResume: 'Resume & Memory',
       rescanStorage: 'Rescan Device Storage',
       rescanStorageSub: 'Scan all media files from 0.1s to multi-hour tracks',
+      recycleBin: 'Recycle Bin',
+      recycleBinSub: 'Deleted videos are kept for 24 hours before permanent removal',
       jsonBackup: 'Settings & Favorites Backup (JSON)',
       jsonBackupSub: 'Export or import pinned folders, EQ presets, and playback positions',
       themeLabel: 'Theme',
@@ -1302,6 +1353,9 @@ const EN: Translations = {
       rescanned: (n) => `Updated ${n} files`,
       updatingSw: 'Updating...',
       updatedSw: 'Updated to latest build',
+      recycleBinEmpty: 'Empty',
+      recycleBinSummary: (count, sizeStr) =>
+        `${count} ${count === 1 ? 'video' : 'videos'} • ${sizeStr}`,
     },
     folderFilterModal: {
       title: 'Folder Filter & .nomedia',
@@ -1382,6 +1436,20 @@ const EN: Translations = {
     footerDescription:
       'Developed by MIRVA (ميرفا) — 100% local media player and audio studio with zero cloud or tracking.',
     footerMirvaSignature: 'MIRVA • ميرفا',
+  },
+  trash: {
+    title: 'Recycle Bin',
+    retentionNote: 'Deleted videos are kept for 24 hours before permanent removal',
+    emptyStateTitle: 'Recycle Bin is Empty',
+    emptyStateDesc: 'Videos moved to the Recycle Bin appear here and can be restored within 24 hours.',
+    restoreBtn: 'Restore',
+    deletePermanentlyBtn: 'Delete Permanently',
+    emptyTrashNowBtn: 'Empty Trash',
+    emptyTrashConfirmPrompt: 'Permanently delete all videos in the Recycle Bin? This cannot be undone.',
+    movedLastVideoToast: 'Moved last video to Recycle Bin',
+    restoredToast: 'Video restored to its original folder',
+    permanentlyDeletedToast: 'Video permanently deleted',
+    emptiedTrashToast: 'Recycle Bin emptied',
   },
 };
 

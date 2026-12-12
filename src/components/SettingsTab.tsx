@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sun,
+  Trash2,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -32,7 +33,9 @@ import { getTranslations } from '../utils/i18n';
 import { formatBytes } from '../utils/mediaLogic';
 import { listAllScannedFolders } from '../utils/libraryFilters';
 import { computeLocalLibraryStats } from '../utils/settingsBackup';
+import { TrashedMediaItem, computeTrashStats } from '../utils/trashStorage';
 import { MirvaSheet } from './MirvaSheet';
+import { RecycleBinModal } from './RecycleBinModal';
 import { SmartDownloadModal } from './SmartDownloadModal';
 import { AboutMadaModal, JsonBackupModal, QrShareModal } from './SettingsModals';
 
@@ -44,6 +47,7 @@ export type SettingsSheetKind =
   | 'auto_resume'
   | 'headset_lockscreen'
   | 'folder_filter'
+  | 'recycle_bin'
   | 'theme'
   | 'language'
   | 'backup'
@@ -57,8 +61,13 @@ interface SettingsTabProps {
   gestureSettings: PlayerGestureSettings;
   hiddenFolderPaths: string[];
   mediaItems: MediaItem[];
+  trashItems: TrashedMediaItem[];
   activeSheet: SettingsSheetKind;
   onSetActiveSheet: (sheet: SettingsSheetKind) => void;
+  onOpenRecycleBin: () => void;
+  onRestoreTrashItem: (entry: TrashedMediaItem) => Promise<void> | void;
+  onPermanentlyDeleteTrashItem: (entry: TrashedMediaItem) => Promise<void> | void;
+  onEmptyTrash: () => Promise<void> | void;
   onChangeTheme: (theme: AppTheme) => void;
   onChangeLanguage: (lang: AppLanguage) => void;
   onChangeGestureSettings: (next: PlayerGestureSettings) => void;
@@ -77,8 +86,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   gestureSettings,
   hiddenFolderPaths,
   mediaItems,
+  trashItems,
   activeSheet,
   onSetActiveSheet,
+  onOpenRecycleBin,
+  onRestoreTrashItem,
+  onPermanentlyDeleteTrashItem,
+  onEmptyTrash,
   onChangeTheme,
   onChangeLanguage,
   onChangeGestureSettings,
@@ -94,6 +108,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [swStatus, setSwStatus] = useState<'idle' | 'updating' | 'done'>('idle');
 
   const stats = useMemo(() => computeLocalLibraryStats(mediaItems), [mediaItems]);
+  const trashStats = useMemo(() => computeTrashStats(trashItems), [trashItems]);
   const scannedFolders = useMemo(
     () => listAllScannedFolders(mediaItems, hiddenFolderPaths),
     [mediaItems, hiddenFolderPaths]
@@ -321,6 +336,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           {t.settings.sections.dataStorage}
         </h3>
         <div className="mada-card rounded-2xl overflow-hidden divide-y divide-[var(--mada-border)]">
+          {renderSettingRow({
+            testId: 'row-recycle-bin',
+            icon: <Trash2 className="w-4 h-4" />,
+            title: t.settings.rows.recycleBin,
+            subtitle: t.settings.rows.recycleBinSub,
+            valueText:
+              trashStats.count > 0
+                ? t.settings.values.recycleBinSummary(
+                    trashStats.count,
+                    formatBytes(trashStats.totalBytes, language)
+                  )
+                : t.settings.values.recycleBinEmpty,
+            onClick: onOpenRecycleBin,
+          })}
           {renderSettingRow({
             testId: 'row-rescan-storage',
             icon: (
@@ -857,6 +886,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           })}
         </div>
       </MirvaSheet>
+
+      <RecycleBinModal
+        open={activeSheet === 'recycle_bin'}
+        onClose={() => onSetActiveSheet(null)}
+        language={language}
+        items={trashItems}
+        onRestoreItem={onRestoreTrashItem}
+        onPermanentlyDeleteItem={onPermanentlyDeleteTrashItem}
+        onEmptyTrash={onEmptyTrash}
+      />
 
       <SmartDownloadModal
         open={activeSheet === 'download_center'}
