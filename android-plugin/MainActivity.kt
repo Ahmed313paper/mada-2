@@ -34,6 +34,15 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+
+        // Capture cold-start Intent.ACTION_VIEW external Video/Audio launches
+        MadaMediaStorePlugin.handleExternalViewIntent(this, intent, bridge?.webView)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        MadaMediaStorePlugin.handleExternalViewIntent(this, intent, bridge?.webView)
     }
 
     override fun onResume() {

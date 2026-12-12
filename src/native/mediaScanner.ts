@@ -72,6 +72,19 @@ export interface NativeAudioStateEvent {
   ended: boolean;
 }
 
+export interface ExternalMediaPayload {
+  uri: string;
+  playableUri?: string;
+  contentUri?: string;
+  filePath?: string;
+  displayName: string;
+  title?: string;
+  mimeType: string;
+  sizeBytes: number;
+  mediaType: 'video' | 'audio';
+  receivedAt?: number;
+}
+
 export interface MadaMediaStorePluginInterface {
   scanAllMedia(): Promise<{
     items: NativeMediaRecord[];
@@ -129,6 +142,7 @@ export interface MadaMediaStorePluginInterface {
   requestNotificationPermission?(): Promise<{ granted: boolean }>;
   hasAllFilesAccess?(): Promise<{ granted: boolean }>;
   requestAllFilesAccess?(): Promise<{ granted: boolean }>;
+  consumePendingExternalMedia?(): Promise<{ media: ExternalMediaPayload | null }>;
   nativeAudioLoadAndPlay?(options: NativeAudioLoadPayload): Promise<{ started: boolean }>;
   nativeAudioPause?(): Promise<{ paused: boolean }>;
   nativeAudioResume?(): Promise<{ resumed: boolean }>;
@@ -496,6 +510,41 @@ export async function requestNativeAllFilesAccess(): Promise<boolean> {
     return Boolean(res.granted);
   } catch {
     return false;
+  }
+}
+
+export async function consumePendingExternalMedia(): Promise<ExternalMediaPayload | null> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.consumePendingExternalMedia !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const res = await MadaMediaStore.consumePendingExternalMedia();
+    if (!res || !res.media || typeof res.media.uri !== 'string' || !res.media.uri) {
+      return null;
+    }
+    return res.media;
+  } catch {
+    return null;
+  }
+}
+
+export function convertExternalUriToPlayableSrc(uri: string): string {
+  const trimmed = (uri || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return trimmed;
+  }
+  try {
+    return Capacitor.convertFileSrc(trimmed);
+  } catch {
+    return trimmed;
   }
 }
 

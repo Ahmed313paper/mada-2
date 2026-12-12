@@ -82,7 +82,10 @@ import {
 } from './utils/persistentMediaStore';
 import { Capacitor } from '@capacitor/core';
 import {
+  ExternalMediaPayload,
   clearNativeMusicMediaSession,
+  consumePendingExternalMedia,
+  convertExternalUriToPlayableSrc,
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
   exitNativeApp,
@@ -289,6 +292,7 @@ export default function App() {
   const nativeLoadedTrackIdRef = useRef<string | null>(null);
   const lastNativePlayingStateRef = useRef<boolean>(false);
   const lastNativeRateRef = useRef<number>(1);
+  const lastHandledExternalMediaKeyRef = useRef<string | null>(null);
 
   const [allFilesAccessGranted, setAllFilesAccessGranted] = useState<boolean>(
     () => !isNativeAndroidOrIOS()
@@ -2016,6 +2020,126 @@ export default function App() {
     return subscribeNativeAudioState((detail) => {
       nativeAudioStateHandlerRef.current(detail);
     });
+  }, []);
+
+  // External ACTION_VIEW Default-App Video/Audio Handler (Cold-start + Warm-start)
+  const openExternalMediaRef = useRef((_payload: ExternalMediaPayload) => {});
+  openExternalMediaRef.current = (payload: ExternalMediaPayload) => {
+    const rawUri = (payload.uri || '').trim();
+    if (!rawUri) return;
+
+    const dedupeKey = `${rawUri}|${payload.receivedAt ?? 0}`;
+    if (lastHandledExternalMediaKeyRef.current === dedupeKey) {
+      return;
+    }
+    lastHandledExternalMediaKeyRef.current = dedupeKey;
+
+    // Bypass splash immediately and close any open selection/menus
+    setShowSplash(false);
+    setVideoSelection({ mode: null, keys: [] });
+    setMusicSelection({ mode: null, keys: [] });
+    setVideoFileModal(null);
+    setMusicFileModal(null);
+    setMusicMenuTrackId(null);
+    setSettingsSheet(null);
+    setSettingsSubPage(null);
+    setPendingAllFilesDelete(null);
+
+    const displayName = (payload.displayName || payload.title || 'Media').trim();
+    const cleanTitle =
+      (payload.title || displayName.replace(/\.[^/.]+$/, '')).trim() || 'Media';
+    const parentFolder = payload.filePath
+      ? payload.filePath.replace(/[/\\][^/\\]+$/, '') || '/External'
+      : '/External';
+    const folderLabel = parentFolder.split(/[/\\]/).filter(Boolean).pop() || 'External';
+    const contentUri =
+      payload.contentUri || (rawUri.startsWith('content://') ? rawUri : undefined);
+    const playableSrc = convertExternalUriToPlayableSrc(payload.playableUri || rawUri);
+
+    if (payload.mediaType === 'audio') {
+      setVideoDrawerSubModal('none');
+      setVideoPlayerPopover('none');
+      setActiveVideo(null);
+      setActivePlaylistQueue(null);
+      setLoopA(null);
+      setLoopB(null);
+      nativeLoadedTrackIdRef.current = null;
+
+      const extAudio: MediaItem = {
+        id: `external-audio-${payload.receivedAt || Date.now()}`,
+        title: cleanTitle,
+        artist: 'MIRVA',
+        album: folderLabel,
+        folderName: folderLabel,
+        folderPath: parentFolder,
+        filePath: payload.filePath || undefined,
+        contentUri,
+        durationMs: 1000,
+        sizeBytes: Number(payload.sizeBytes) || 0,
+        dateAdded: Math.floor(Date.now() / 1000),
+        uri: playableSrc,
+        mimeType: payload.mimeType || 'audio/mpeg',
+        kind: 'audio',
+      };
+
+      setActiveTab('music');
+      setNowPlayingSheet('none');
+      setMusicStudioOpen(true);
+      setMiniPlayer({
+        item: extAudio,
+        isPlaying: true,
+        positionSec: 0,
+        durationSec: 1,
+        playbackRate: 1,
+        mode: 'audio',
+      });
+      return;
+    }
+
+    const extVideo: MediaItem = {
+      id: `external-video-${payload.receivedAt || Date.now()}`,
+      title: cleanTitle,
+      artist: 'MIRVA',
+      album: folderLabel,
+      folderName: folderLabel,
+      folderPath: parentFolder,
+      filePath: payload.filePath || undefined,
+      contentUri,
+      durationMs: 1000,
+      sizeBytes: Number(payload.sizeBytes) || 0,
+      dateAdded: Math.floor(Date.now() / 1000),
+      uri: playableSrc,
+      mimeType: payload.mimeType || 'video/mp4',
+      kind: 'video',
+      posterGradient: 'from-emerald-950 via-zinc-900 to-black',
+    };
+
+    setActiveTab('video');
+    handlePlayVideo(extVideo, null, null);
+  };
+
+  useEffect(() => {
+    if (!isNativeAndroidOrIOS()) return;
+    let active = true;
+
+    void consumePendingExternalMedia().then((pending) => {
+      if (active && pending) {
+        openExternalMediaRef.current(pending);
+      }
+    });
+
+    const handleWarmExternalMedia = (event: Event) => {
+      const detail = (event as CustomEvent<ExternalMediaPayload>).detail;
+      if (!detail || typeof detail.uri !== 'string' || !detail.uri) return;
+      void consumePendingExternalMedia();
+      openExternalMediaRef.current(detail);
+    };
+
+    window.addEventListener('mada:openExternalMedia', handleWarmExternalMedia);
+    return () => {
+      active = false;
+      window.removeEventListener('mada:openExternalMedia', handleWarmExternalMedia);
+    };
   }, []);
 
   useEffect(() => {

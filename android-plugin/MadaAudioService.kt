@@ -515,7 +515,7 @@ class MadaAudioService : Service() {
 
         val trackId = intent.getStringExtra(EXTRA_TRACK_ID) ?: ""
         val filePath = (intent.getStringExtra(EXTRA_PATH) ?: "").trim()
-        val contentUriStr = (intent.getStringExtra(EXTRA_CONTENT_URI) ?: "").trim()
+        val contentUriStr = (intent.getStringExtra(EXTRA_CONTENT_URI) ?: intent.dataString ?: "").trim()
         val rawUriStr = (intent.getStringExtra(EXTRA_URI) ?: "").trim()
 
         currentTrackId = trackId

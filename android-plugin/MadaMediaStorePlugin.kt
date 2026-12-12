@@ -26,9 +26,11 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Size
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -95,6 +97,139 @@ class MadaMediaStorePlugin : Plugin() {
 
         @Volatile
         private var activeInstance: MadaMediaStorePlugin? = null
+
+        private val externalMediaLock = Any()
+
+        @Volatile
+        private var pendingExternalMedia: JSObject? = null
+
+        @JvmStatic
+        fun setPendingExternalMedia(payload: JSObject?) {
+            synchronized(externalMediaLock) {
+                pendingExternalMedia = payload
+            }
+        }
+
+        @JvmStatic
+        fun handleExternalViewIntent(context: Context, intent: Intent?, webView: WebView?) {
+            if (intent?.action != Intent.ACTION_VIEW) return
+            val uri = intent.data ?: return
+            val uriString = uri.toString().trim()
+            if (uriString.isEmpty()) return
+
+            val resolvedMime = runCatching { context.contentResolver.getType(uri) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: intent.type?.takeIf { it.isNotBlank() }
+                ?: ""
+
+            var displayName = ""
+            var sizeBytes = 0L
+
+            if (uri.scheme == "content") {
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) {
+                                displayName = cursor.getString(nameIdx) ?: ""
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                            }
+                        }
+                    }
+                }
+            } else if (uri.scheme == "file") {
+                val p = uri.path
+                if (!p.isNullOrBlank()) {
+                    val f = File(p)
+                    displayName = f.name
+                    if (f.exists()) sizeBytes = f.length().coerceAtLeast(0L)
+                }
+            }
+
+            if (displayName.isBlank()) {
+                displayName = uri.lastPathSegment
+                    ?.substringAfterLast('/')
+                    ?.substringAfterLast(':')
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Media"
+            }
+
+            var resolvedFilePath = ""
+            if (uri.scheme == "file") {
+                val p = uri.path ?: ""
+                if (p.isNotBlank() && File(p).exists() && File(p).canRead()) {
+                    resolvedFilePath = p
+                }
+            } else if (uri.scheme == "content") {
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(MediaStore.MediaColumns.DATA),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                            if (dataIdx >= 0) {
+                                val candidate = c.getString(dataIdx) ?: ""
+                                if (candidate.isNotBlank() && File(candidate).exists() && File(candidate).canRead()) {
+                                    resolvedFilePath = candidate
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val lowerName = displayName.lowercase()
+            val lowerMime = resolvedMime.lowercase()
+            val isAudio = lowerMime.startsWith("audio/") ||
+                lowerMime == "application/ogg" ||
+                lowerMime == "application/x-flac" ||
+                lowerName.matches(Regex(".*\\.(mp3|m4a|aac|wav|ogg|flac|opus)$"))
+
+            val mediaType = if (isAudio) "audio" else "video"
+            val cleanTitle = displayName.substringBeforeLast('.').ifBlank { displayName }
+            val playableUri = if (resolvedFilePath.isNotEmpty()) {
+                Uri.fromFile(File(resolvedFilePath)).toString()
+            } else {
+                uriString
+            }
+
+            val payload = JSObject().apply {
+                put("uri", uriString)
+                put("playableUri", playableUri)
+                put("contentUri", if (uri.scheme == "content") uriString else "")
+                put("filePath", resolvedFilePath)
+                put("displayName", displayName)
+                put("title", cleanTitle)
+                put("mimeType", resolvedMime.ifBlank { if (isAudio) "audio/mpeg" else "video/mp4" })
+                put("sizeBytes", sizeBytes)
+                put("mediaType", mediaType)
+                put("receivedAt", System.currentTimeMillis())
+            }
+
+            setPendingExternalMedia(payload)
+
+            val payloadJson = payload.toString()
+            webView?.post {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mada:openExternalMedia', { detail: $payloadJson }));",
+                    null
+                )
+            }
+        }
 
         @JvmStatic
         fun handleAllFilesAccessActivityResult() {
@@ -334,6 +469,22 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun consumePendingExternalMedia(call: PluginCall) {
+        val pending = synchronized(externalMediaLock) {
+            val current = pendingExternalMedia
+            pendingExternalMedia = null
+            current
+        }
+        val result = JSObject()
+        if (pending != null) {
+            result.put("media", pending)
+        } else {
+            result.put("media", org.json.JSONObject.NULL)
+        }
+        call.resolve(result)
+    }
+
+    @PluginMethod
     fun nativeAudioLoadAndPlay(call: PluginCall) {
         bindAudioServiceCallbacks()
 
@@ -353,6 +504,13 @@ class MadaMediaStorePlugin : Plugin() {
 
         val intent = Intent(context, MadaAudioService::class.java).apply {
             action = MadaAudioService.ACTION_LOAD_AND_PLAY
+            if (contentUri.startsWith("content://")) {
+                data = Uri.parse(contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else if (rawUri.startsWith("content://")) {
+                data = Uri.parse(rawUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             putExtra(MadaAudioService.EXTRA_TRACK_ID, trackId)
             putExtra(MadaAudioService.EXTRA_PATH, path)
             putExtra(MadaAudioService.EXTRA_CONTENT_URI, contentUri)

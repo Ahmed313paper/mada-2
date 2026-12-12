@@ -158,6 +158,11 @@ jobs:
                   "        MadaAudioService.setActivityForeground(false)\n"
                   "        super.onPause()\n"
                   "    }\n"
+                  "\n    override fun onNewIntent(intent: Intent) {\n"
+                  "        super.onNewIntent(intent)\n"
+                  "        setIntent(intent)\n"
+                  "        MadaMediaStorePlugin.handleExternalViewIntent(this, intent, bridge?.webView)\n"
+                  "    }\n"
                   "\n    @Deprecated(\"Deprecated in Java\")\n"
                   "    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"
@@ -192,7 +197,8 @@ jobs:
                   '                    bridge?.webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent(\'mada:nativeBack\'));", null)\n'
                   "                }\n"
                   "            }\n"
-                  "        })"
+                  "        })\n"
+                  "        MadaMediaStorePlugin.handleExternalViewIntent(this, intent, bridge?.webView)"
               )
 
               if "registerPlugin(MadaMediaStorePlugin::class.java)" not in src:
@@ -267,6 +273,12 @@ jobs:
                   "        super.onPause();\n"
                   "    }\n"
                   "\n    @Override\n"
+                  "    protected void onNewIntent(Intent intent) {\n"
+                  "        super.onNewIntent(intent);\n"
+                  "        setIntent(intent);\n"
+                  "        MadaMediaStorePlugin.handleExternalViewIntent(this, intent, getBridge() != null ? getBridge().getWebView() : null);\n"
+                  "    }\n"
+                  "\n    @Override\n"
                   "    protected void onActivityResult(int requestCode, int resultCode, Intent data) {\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"
                   "            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode);\n"
@@ -304,7 +316,8 @@ jobs:
                   "                    );\n"
                   "                }\n"
                   "            }\n"
-                  "        });"
+                  "        });\n"
+                  "        MadaMediaStorePlugin.handleExternalViewIntent(this, getIntent(), getBridge() != null ? getBridge().getWebView() : null);"
               )
 
               if "registerPlugin(MadaMediaStorePlugin.class)" not in src:
@@ -401,6 +414,55 @@ jobs:
           app_elem = root.find("application")
           if app_elem is not None:
               app_elem.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")
+
+              # Ensure MainActivity is exported, singleTask, and declares Video & Audio ACTION_VIEW intent-filters
+              main_activity = None
+              for act in app_elem.findall("activity"):
+                  act_name = act.attrib.get(name_attr, "")
+                  if act_name.endswith(".MainActivity") or act_name == "MainActivity":
+                      main_activity = act
+                      break
+              if main_activity is not None:
+                  main_activity.set(f"{{{ANDROID_NS}}}exported", "true")
+                  main_activity.set(f"{{{ANDROID_NS}}}launchMode", "singleTask")
+
+                  scheme_attr = f"{{{ANDROID_NS}}}scheme"
+                  mime_attr = f"{{{ANDROID_NS}}}mimeType"
+
+                  def has_view_mime_filter(activity_elem, target_mime):
+                      for flt in activity_elem.findall("intent-filter"):
+                          has_view = any(
+                              a.attrib.get(name_attr) == "android.intent.action.VIEW"
+                              for a in flt.findall("action")
+                          )
+                          has_mime = any(
+                              d.attrib.get(mime_attr) == target_mime
+                              for d in flt.findall("data")
+                          )
+                          if has_view and has_mime:
+                              return True
+                      return False
+
+                  if not has_view_mime_filter(main_activity, "video/*"):
+                      vid_filter = ET.SubElement(main_activity, "intent-filter")
+                      ET.SubElement(vid_filter, "action").set(name_attr, "android.intent.action.VIEW")
+                      ET.SubElement(vid_filter, "category").set(name_attr, "android.intent.category.DEFAULT")
+                      ET.SubElement(vid_filter, "category").set(name_attr, "android.intent.category.BROWSABLE")
+                      ET.SubElement(vid_filter, "data").set(scheme_attr, "content")
+                      ET.SubElement(vid_filter, "data").set(scheme_attr, "file")
+                      ET.SubElement(vid_filter, "data").set(mime_attr, "video/*")
+
+                  if not has_view_mime_filter(main_activity, "audio/*"):
+                      aud_filter = ET.SubElement(main_activity, "intent-filter")
+                      ET.SubElement(aud_filter, "action").set(name_attr, "android.intent.action.VIEW")
+                      ET.SubElement(aud_filter, "category").set(name_attr, "android.intent.category.DEFAULT")
+                      ET.SubElement(aud_filter, "category").set(name_attr, "android.intent.category.BROWSABLE")
+                      ET.SubElement(aud_filter, "data").set(scheme_attr, "content")
+                      ET.SubElement(aud_filter, "data").set(scheme_attr, "file")
+                      ET.SubElement(aud_filter, "data").set(mime_attr, "audio/*")
+                      ET.SubElement(aud_filter, "data").set(mime_attr, "application/ogg")
+                      ET.SubElement(aud_filter, "data").set(mime_attr, "application/x-flac")
+
               has_audio_service = any(
                   s.attrib.get(name_attr) == "com.mirva.mada.MadaAudioService"
                   for s in app_elem.findall("service")
@@ -413,7 +475,7 @@ jobs:
 
           ET.indent(tree, space="    ")
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          print("Updated AndroidManifest.xml permissions and MadaAudioService cleanly")
+          print("Updated AndroidManifest.xml permissions, Default App intent-filters, and MadaAudioService cleanly")
           PY
 
       - name: Generate MADA launcher icons from public/icon-512.png
