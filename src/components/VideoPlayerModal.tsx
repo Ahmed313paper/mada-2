@@ -80,6 +80,10 @@ import {
   stepPrecisionSync,
 } from '../utils/playerControls';
 import { useMediaSession } from '../hooks/useMediaSession';
+import {
+  setNativeImmersiveMode,
+  setNativeScreenOrientation,
+} from '../native/mediaScanner';
 
 export interface ActivePlaylistQueue {
   playlistName: string;
@@ -381,6 +385,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const hudAutoHideTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const unlockTimerRef = useRef<number | null>(null);
+  const restoreOrientationTimerRef = useRef<number | null>(null);
 
   // Pointer / multi-touch gesture refs
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -459,23 +464,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const isPlayerOpen = Boolean(item);
 
-  // Automatic Landscape Orientation & Fullscreen on Video Open, clean Unlock on Close
+  // Automatic Landscape Orientation & Immersive Fullscreen on Video Open, clean Portrait -> Unlock on Close
   useEffect(() => {
     if (!isPlayerOpen) return;
+
+    if (restoreOrientationTimerRef.current !== null) {
+      window.clearTimeout(restoreOrientationTimerRef.current);
+      restoreOrientationTimerRef.current = null;
+    }
+
     setOrientationMode('landscape');
-
-    const tryLockLandscape = () => {
-      try {
-        const orientationApi = screen.orientation as unknown as {
-          lock?: (o: string) => Promise<void>;
-        };
-        orientationApi?.lock?.('landscape')?.catch?.(() => undefined);
-      } catch {
-        // Ignore unsupported orientation lock
-      }
-    };
-
-    tryLockLandscape();
+    void setNativeImmersiveMode(true);
+    void setNativeScreenOrientation('landscape');
 
     try {
       const targetEl = playerRootRef.current ?? document.documentElement;
@@ -487,12 +487,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (typeof fsEl?.requestFullscreen === 'function') {
           fsEl
             .requestFullscreen()
-            .then(() => tryLockLandscape())
+            .then(() => void setNativeScreenOrientation('landscape'))
             .catch(() => undefined);
         } else if (typeof fsEl?.webkitRequestFullscreen === 'function') {
           fsEl
             .webkitRequestFullscreen()
-            .then(() => tryLockLandscape())
+            .then(() => void setNativeScreenOrientation('landscape'))
             .catch(() => undefined);
         }
       }
@@ -501,14 +501,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
 
     return () => {
-      try {
-        const orientationApi = screen.orientation as unknown as {
-          unlock?: () => void;
-        };
-        orientationApi?.unlock?.();
-      } catch {
-        // Ignore unsupported orientation unlock
+      void setNativeImmersiveMode(false);
+      void setNativeScreenOrientation('portrait');
+
+      if (restoreOrientationTimerRef.current !== null) {
+        window.clearTimeout(restoreOrientationTimerRef.current);
       }
+      restoreOrientationTimerRef.current = window.setTimeout(() => {
+        restoreOrientationTimerRef.current = null;
+        void setNativeScreenOrientation('unlock');
+      }, 220);
+
       try {
         const doc = document as Document & {
           fullscreenElement?: Element | null;
@@ -612,6 +615,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (hudAutoHideTimerRef.current !== null) window.clearTimeout(hudAutoHideTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current);
+      if (restoreOrientationTimerRef.current !== null) {
+        window.clearTimeout(restoreOrientationTimerRef.current);
+      }
     };
   }, []);
 
@@ -1101,12 +1107,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const next = orientationMode === 'landscape' ? 'portrait' : 'landscape';
     setOrientationMode(next);
     showNotice(next === 'portrait' ? t.player.portraitMode : t.player.landscapeMode);
-    const orientationApi = screen.orientation as unknown as {
-      lock?: (o: string) => Promise<void>;
-    };
-    if (orientationApi?.lock) {
-      orientationApi.lock(next).catch(() => undefined);
-    }
+    void setNativeScreenOrientation(next);
   };
 
   const aspectLabels: Record<AspectRatioMode, string> = {
@@ -1516,7 +1517,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     <div
       ref={playerRootRef}
       data-testid="video-player-modal"
-      className="fixed inset-0 w-screen h-screen z-50 bg-black text-white overflow-hidden select-none"
+      className="fixed inset-0 w-full h-[100dvh] z-50 bg-black text-white overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
       aria-label={item.title}
@@ -1543,11 +1544,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       >
         {embedStreamUrl ? (
           <div
-            className={`flex items-center justify-center transition-all duration-200 ${
-              orientationMode === 'portrait'
-                ? 'w-[min(420px,92vw)] h-full max-h-full border border-white/10 overflow-hidden'
-                : 'w-full h-full overflow-hidden'
-            }`}
+            className="flex items-center justify-center transition-all duration-200 w-full h-full overflow-hidden bg-black"
             style={{
               filter: `brightness(${brightnessPct}%)`,
             }}
@@ -1571,11 +1568,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         ) : (
           <div
-            className={`flex items-center justify-center transition-all duration-200 ${
-              orientationMode === 'portrait'
-                ? 'w-[min(420px,92vw)] h-full max-h-full border border-white/10 overflow-hidden'
-                : 'w-full h-full'
-            }`}
+            className="flex items-center justify-center transition-all duration-200 w-full h-full overflow-hidden bg-black"
             style={{
               filter: `brightness(${brightnessPct}%)`,
             }}

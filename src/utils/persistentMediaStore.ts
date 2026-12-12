@@ -28,6 +28,8 @@ export interface PersistentMediaRecord {
   pinnedColor: PinAccentColor | null;
   playlistIds: string[];
   posterGradient?: string;
+  thumbnailUri?: string;
+  artworkUri?: string;
   defaultLrc?: string;
   defaultSrt?: string;
   blob: Blob;
@@ -74,6 +76,8 @@ export function buildPersistentMediaRecord(entry: SaveMediaEntry): PersistentMed
     pinnedColor: entry.pinnedColor ?? null,
     playlistIds: Array.isArray(entry.playlistIds) ? [...entry.playlistIds] : [],
     posterGradient: item.posterGradient,
+    thumbnailUri: item.thumbnailUri,
+    artworkUri: item.artworkUri,
     defaultLrc: item.defaultLrc,
     defaultSrt: item.defaultSrt,
     blob: entry.blob,
@@ -101,6 +105,8 @@ export function hydrateMediaItemFromRecord(
     isStream: false,
     isSample: false,
     posterGradient: record.posterGradient || 'from-emerald-950 via-zinc-900 to-zinc-950',
+    thumbnailUri: record.thumbnailUri,
+    artworkUri: record.artworkUri,
     defaultLrc: record.defaultLrc,
     defaultSrt: record.defaultSrt,
   };

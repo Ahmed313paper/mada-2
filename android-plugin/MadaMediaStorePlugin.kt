@@ -2,14 +2,25 @@ package com.mirva.mada
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Size
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -60,6 +71,11 @@ class MadaMediaStorePlugin : Plugin() {
             return
         }
         executeScan(call)
+    }
+
+    @PluginMethod
+    fun scanMedia(call: PluginCall) {
+        scanAllMedia(call)
     }
 
     @PermissionCallback
@@ -172,7 +188,8 @@ class MadaMediaStorePlugin : Plugin() {
                 val artist = if (artistCol >= 0) (c.getString(artistCol) ?: "Unknown Artist") else "Unknown"
                 val album = if (albumCol >= 0) (c.getString(albumCol) ?: folderName) else folderName
 
-                val contentUri = ContentUris.withAppendedId(uri, mediaId).toString()
+                val parsedContentUri = ContentUris.withAppendedId(uri, mediaId)
+                val contentUri = parsedContentUri.toString()
                 val fileUri = if (filePath.isNotEmpty()) Uri.fromFile(File(filePath)).toString() else contentUri
 
                 val obj = JSObject()
@@ -189,6 +206,19 @@ class MadaMediaStorePlugin : Plugin() {
                 obj.put("uri", fileUri)
                 obj.put("mimeType", c.getString(mimeCol) ?: if (isVideo) "video/mp4" else "audio/mpeg")
                 obj.put("kind", kind)
+
+                if (isVideo) {
+                    val thumbnailUri = extractVideoThumbnailUri(mediaId, filePath, parsedContentUri)
+                    if (!thumbnailUri.isNullOrBlank()) {
+                        obj.put("thumbnailUri", thumbnailUri)
+                    }
+                } else {
+                    val artworkUri = extractAudioArtworkUri(mediaId, filePath, parsedContentUri)
+                    if (!artworkUri.isNullOrBlank()) {
+                        obj.put("artworkUri", artworkUri)
+                    }
+                }
+
                 outArray.put(obj)
             }
         }
@@ -346,6 +376,224 @@ class MadaMediaStorePlugin : Plugin() {
             call.resolve(result)
         } catch (ex: Exception) {
             call.reject("Failed to copy media file: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    @PluginMethod
+    fun setScreenOrientation(call: PluginCall) {
+        val orientation = (call.getString("orientation") ?: "unlock").lowercase()
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.reject("Activity is not available")
+            return
+        }
+
+        targetActivity.runOnUiThread {
+            try {
+                targetActivity.requestedOrientation = when (orientation) {
+                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                val result = JSObject()
+                result.put("orientation", orientation)
+                call.resolve(result)
+            } catch (ex: Exception) {
+                call.reject("Failed to set screen orientation: ${ex.localizedMessage}", ex)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setImmersiveMode(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: false
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.reject("Activity is not available")
+            return
+        }
+
+        targetActivity.runOnUiThread {
+            try {
+                val window = targetActivity.window
+                val decorView = window.decorView
+                val controller = WindowCompat.getInsetsController(window, decorView)
+
+                if (enabled) {
+                    WindowCompat.setDecorFitsSystemWindows(window, false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lp = window.attributes
+                        lp.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        window.attributes = lp
+                    }
+                    window.statusBarColor = Color.TRANSPARENT
+                    window.navigationBarColor = Color.TRANSPARENT
+                    decorView.setBackgroundColor(Color.BLACK)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    WindowCompat.setDecorFitsSystemWindows(window, true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lp = window.attributes
+                        lp.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        window.attributes = lp
+                    }
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+
+                val result = JSObject()
+                result.put("enabled", enabled)
+                call.resolve(result)
+            } catch (ex: Exception) {
+                call.reject("Failed to set immersive mode: ${ex.localizedMessage}", ex)
+            }
+        }
+    }
+
+    private fun extractVideoThumbnailUri(mediaId: Long, filePath: String, contentUri: Uri): String? {
+        return try {
+            val thumbDir = File(context.cacheDir, "mada_thumbs")
+            if (!thumbDir.exists()) thumbDir.mkdirs()
+            val outFile = File(thumbDir, "vid_${mediaId}.jpg")
+            if (outFile.exists() && outFile.length() > 0L) {
+                return Uri.fromFile(outFile).toString()
+            }
+
+            var bitmap: Bitmap? = null
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    bitmap = context.contentResolver.loadThumbnail(contentUri, Size(480, 270), null)
+                } catch (_: Exception) {
+                    // Fall through to ThumbnailUtils / MediaMetadataRetriever
+                }
+                if (bitmap == null && filePath.isNotEmpty()) {
+                    val file = File(filePath)
+                    if (file.exists()) {
+                        try {
+                            bitmap = ThumbnailUtils.createVideoThumbnail(file, Size(480, 270), null)
+                        } catch (_: Exception) {
+                            // Fall through to MediaMetadataRetriever
+                        }
+                    }
+                }
+            } else if (filePath.isNotEmpty()) {
+                try {
+                    @Suppress("DEPRECATION")
+                    bitmap = ThumbnailUtils.createVideoThumbnail(
+                        filePath,
+                        MediaStore.Images.Thumbnails.MINI_KIND
+                    )
+                } catch (_: Exception) {
+                    // Fall through to MediaMetadataRetriever
+                }
+            }
+
+            if (bitmap == null) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (filePath.isNotEmpty() && File(filePath).exists()) {
+                        retriever.setDataSource(filePath)
+                    } else {
+                        retriever.setDataSource(context, contentUri)
+                    }
+                    bitmap = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } catch (_: Exception) {
+                    bitmap = null
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
+                        // Ignore release errors
+                    }
+                }
+            }
+
+            if (bitmap != null) {
+                saveBitmapAsJpeg(bitmap, outFile, 480)
+                if (outFile.exists() && outFile.length() > 0L) {
+                    Uri.fromFile(outFile).toString()
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractAudioArtworkUri(mediaId: Long, filePath: String, contentUri: Uri): String? {
+        return try {
+            val artDir = File(context.cacheDir, "mada_art")
+            if (!artDir.exists()) artDir.mkdirs()
+            val outFile = File(artDir, "aud_${mediaId}.jpg")
+            if (outFile.exists() && outFile.length() > 0L) {
+                return Uri.fromFile(outFile).toString()
+            }
+
+            val retriever = MediaMetadataRetriever()
+            var artBytes: ByteArray? = null
+            try {
+                if (filePath.isNotEmpty() && File(filePath).exists()) {
+                    retriever.setDataSource(filePath)
+                } else {
+                    retriever.setDataSource(context, contentUri)
+                }
+                artBytes = retriever.embeddedPicture
+            } catch (_: Exception) {
+                artBytes = null
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                    // Ignore release errors
+                }
+            }
+
+            if (artBytes != null && artBytes.isNotEmpty()) {
+                val decoded = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
+                if (decoded != null) {
+                    saveBitmapAsJpeg(decoded, outFile, 400)
+                    if (outFile.exists() && outFile.length() > 0L) {
+                        return Uri.fromFile(outFile).toString()
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveBitmapAsJpeg(source: Bitmap, outFile: File, maxDimension: Int) {
+        var scaled: Bitmap = source
+        try {
+            val width = source.width
+            val height = source.height
+            val longest = maxOf(width, height)
+            if (longest > maxDimension && width > 0 && height > 0) {
+                val ratio = maxDimension.toFloat() / longest.toFloat()
+                val targetW = maxOf(1, (width * ratio).toInt())
+                val targetH = maxOf(1, (height * ratio).toInt())
+                scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+            }
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                fos.flush()
+            }
+        } finally {
+            if (scaled !== source && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+            if (!source.isRecycled) {
+                source.recycle()
+            }
         }
     }
 

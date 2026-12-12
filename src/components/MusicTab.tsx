@@ -57,6 +57,7 @@ import {
   RenameItemModal,
 } from './FileManagerModals';
 import { AddToPlaylistModal } from './PlaylistModals';
+import { SmartRightScrollbar } from './SmartRightScrollbar';
 
 export interface MusicSelectionState {
   mode: 'folder' | 'audio' | null;
@@ -78,6 +79,8 @@ interface MusicTabProps {
   playlists: VideoPlaylist[];
   sortConfig: SortConfig;
   language: AppLanguage;
+  showScrollbar: boolean;
+  bottomPaddingClass: string;
   expandedGroupId: string | null;
   selection: MusicSelectionState;
   activeFileModal: MusicFileModalKind;
@@ -107,6 +110,8 @@ export const MusicTab: React.FC<MusicTabProps> = ({
   playlists,
   sortConfig,
   language,
+  showScrollbar,
+  bottomPaddingClass,
   expandedGroupId,
   selection,
   activeFileModal,
@@ -497,8 +502,14 @@ export const MusicTab: React.FC<MusicTabProps> = ({
   ];
 
   return (
-    <section className="space-y-1" aria-label={t.tabs.music}>
-      {/* Clean Horizontal Sub-Tabs with Active Emerald Underline */}
+    <section className="flex-1 min-h-0 flex flex-col overflow-hidden" aria-label={t.tabs.music}>
+      <SmartRightScrollbar
+        enabled={showScrollbar}
+        contentKey={`music-${subTab}-${expandedGroupId || 'none'}-${allAudio.length}-${audioPlaylists.length}`}
+        scrollbarTestId="music-tab-scrollbar"
+        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-1`}
+      >
+        {/* Clean Horizontal Sub-Tabs with Active Emerald Underline */}
       <div
         role="tablist"
         aria-label={t.music.title}
@@ -671,8 +682,8 @@ export const MusicTab: React.FC<MusicTabProps> = ({
                     }
                     className="flex-1 min-w-0 flex items-center gap-3 text-start"
                   >
-                    <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-[#10B981] flex items-center justify-center shrink-0">
-                      <GroupIcon className="w-5 h-5" />
+                    <div className="w-12 h-12 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] shrink-0">
+                      <GroupIcon className={subTab === 'folders' ? 'w-6 h-6' : 'w-5 h-5'} />
                     </div>
                     <div className="min-w-0 flex-1">
                       <h3 className="text-sm font-semibold text-[var(--mada-text)] truncate">
@@ -802,6 +813,7 @@ export const MusicTab: React.FC<MusicTabProps> = ({
           {sortedTracks.map((tr) => renderTrackRow(tr, sortedTracks))}
         </div>
       )}
+      </SmartRightScrollbar>
 
       {/* Confirmation / Added Banner */}
       {toastMsg && (

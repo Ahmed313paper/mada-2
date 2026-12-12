@@ -366,6 +366,7 @@ export default function App() {
 
     if (!miniPlayer) {
       el.pause();
+      el.currentTime = 0;
       el.removeAttribute('src');
       el.load();
       return;
@@ -1175,6 +1176,21 @@ export default function App() {
     setMiniPlayer((prev) => (prev ? { ...prev, positionSec: Math.max(0, sec) } : null));
   };
 
+  const handleCloseMiniPlayer = () => {
+    const el = audioElRef.current;
+    if (el) {
+      el.pause();
+      el.currentTime = 0;
+    }
+    setLoopA(null);
+    setLoopB(null);
+    setAudioSleepRemainingSec(0);
+    setAudioSleepAtEndOfTrack(false);
+    setNowPlayingSheet('none');
+    setMusicStudioOpen(false);
+    setMiniPlayer(null);
+  };
+
   const currentAudioIndex = useMemo(() => {
     if (!miniPlayer || miniPlayer.item.kind !== 'audio') return -1;
     return activeQueueIds.indexOf(miniPlayer.item.id);
@@ -1349,6 +1365,12 @@ export default function App() {
     setTheme((prev) => (prev === 'light' ? 'oled' : 'light'));
   };
 
+  const showMiniPlayerBar =
+    activeTab === 'music' &&
+    Boolean(miniPlayer) &&
+    !musicStudioOpen &&
+    !isAnySelectionMode;
+
   const showResumePill =
     activeTab === 'video' &&
     !activeVideo &&
@@ -1359,7 +1381,7 @@ export default function App() {
 
   const mainBottomPadding = isAnySelectionMode
     ? 'pb-60'
-    : miniPlayer
+    : showMiniPlayerBar
       ? 'pb-44'
       : showResumePill
         ? 'pb-36'
@@ -1372,7 +1394,7 @@ export default function App() {
   return (
     <div
       data-testid="mada-app-shell"
-      className="min-h-screen flex flex-col bg-[var(--mada-bg)] text-[var(--mada-text)] transition-colors duration-200"
+      className="h-[100dvh] flex flex-col overflow-hidden bg-[var(--mada-bg)] text-[var(--mada-text)] transition-colors duration-200"
     >
       {/* Shared Hidden Audio Element powering MiniPlayer & DSP Studio */}
       <audio
@@ -1446,7 +1468,7 @@ export default function App() {
       />
 
       {/* Sticky Top Header (transforms into Contextual Selection Bar when selecting) */}
-      <header className="sticky top-0 z-30 mada-header h-[58px] px-3 md:px-6 flex items-center justify-between gap-2">
+      <header className="shrink-0 z-30 mada-header h-[58px] px-3 md:px-6 flex items-center justify-between gap-2">
         {isAnySelectionMode ? (
           <div
             data-testid="contextual-selection-header"
@@ -1554,7 +1576,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className={`flex-1 w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${mainBottomPadding}`}>
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {activeTab === 'video' && (
           <VideoTab
             folders={sortedFolders}
@@ -1562,6 +1584,8 @@ export default function App() {
             pinnedMap={pinnedMap}
             sortConfig={sortConfig}
             language={language}
+            showScrollbar={!showSplash}
+            bottomPaddingClass={mainBottomPadding}
             selectedFolderPath={selectedFolderPath}
             selection={videoSelection}
             clipboardItems={clipboardItems}
@@ -1607,6 +1631,8 @@ export default function App() {
             playlists={videoPlaylists}
             sortConfig={sortConfig}
             language={language}
+            showScrollbar={!showSplash}
+            bottomPaddingClass={mainBottomPadding}
             expandedGroupId={expandedMusicGroupId}
             selection={musicSelection}
             activeFileModal={musicFileModal}
@@ -1632,22 +1658,26 @@ export default function App() {
         )}
 
         {activeTab === 'settings' && (
-          <SettingsTab
-            theme={theme}
-            language={language}
-            gestureSettings={gestureSettings}
-            hiddenFolderPaths={hiddenFolderPaths}
-            mediaItems={mediaItems}
-            activeSheet={settingsSheet}
-            onSetActiveSheet={setSettingsSheet}
-            onChangeTheme={setTheme}
-            onChangeLanguage={setLanguage}
-            onChangeGestureSettings={setGestureSettings}
-            onToggleHiddenFolder={handleToggleHiddenFolder}
-            onRescanDevice={performScan}
-            onExportBackup={handleExportBackup}
-            onImportBackupText={handleImportBackupText}
-          />
+          <div className="flex-1 min-h-0 w-full overflow-y-auto mada-scroll-container">
+            <div className={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${mainBottomPadding}`}>
+              <SettingsTab
+                theme={theme}
+                language={language}
+                gestureSettings={gestureSettings}
+                hiddenFolderPaths={hiddenFolderPaths}
+                mediaItems={mediaItems}
+                activeSheet={settingsSheet}
+                onSetActiveSheet={setSettingsSheet}
+                onChangeTheme={setTheme}
+                onChangeLanguage={setLanguage}
+                onChangeGestureSettings={setGestureSettings}
+                onToggleHiddenFolder={handleToggleHiddenFolder}
+                onRescanDevice={performScan}
+                onExportBackup={handleExportBackup}
+                onImportBackupText={handleImportBackupText}
+              />
+            </div>
+          </div>
         )}
       </main>
 
@@ -1656,14 +1686,14 @@ export default function App() {
         <FloatingResumePill
           resumeState={resumeState}
           language={language}
-          hasMiniPlayer={Boolean(miniPlayer)}
+          hasMiniPlayer={false}
           onResume={handleResumeFromPill}
           onDismiss={() => setResumeState(null)}
         />
       )}
 
-      {/* Persistent Mini-Player right above bottom tabs (hidden during selection mode so action dock stays unobstructed) */}
-      {!isAnySelectionMode && (
+      {/* Music Mini-Player strictly restricted to Music tab and hidden while Now Playing or Selection is open */}
+      {showMiniPlayerBar && (
         <MiniPlayerBar
           state={miniPlayer}
           language={language}
@@ -1672,6 +1702,7 @@ export default function App() {
             setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: !prev.isPlaying } : null))
           }
           onNextTrack={miniPlayer?.item.kind === 'audio' ? handleAudioNext : undefined}
+          onClose={handleCloseMiniPlayer}
           onExpand={(mini) => {
             if (mini.item.kind === 'video') {
               setMiniPlayer(null);

@@ -6,7 +6,6 @@ import {
   ClipboardPaste,
   Copy,
   Edit3,
-  Film,
   Folder,
   FolderInput,
   Info,
@@ -16,7 +15,6 @@ import {
   MoreVertical,
   Pin,
   PinOff,
-  Play,
   Sparkles,
   Trash2,
   Upload,
@@ -33,7 +31,7 @@ import {
   VideoPlaylist,
 } from '../types/media';
 import { getTranslations } from '../utils/i18n';
-import { formatBytes, formatDuration, sortVideos } from '../utils/mediaLogic';
+import { formatBytes, sortVideos } from '../utils/mediaLogic';
 import { computeSelectionDetails } from '../utils/fileManager';
 import { isMediaItemNew } from '../utils/libraryFilters';
 import {
@@ -57,6 +55,8 @@ import {
   RenameItemModal,
 } from './FileManagerModals';
 import { AddToPlaylistModal, PlaylistsManagerModal } from './PlaylistModals';
+import { SmartRightScrollbar } from './SmartRightScrollbar';
+import { VideoThumbnail } from './VideoThumbnail';
 
 export interface VideoSelectionState {
   mode: 'folder' | 'video' | null;
@@ -79,6 +79,8 @@ interface VideoTabProps {
   pinnedMap: PinnedFolderMap;
   sortConfig: SortConfig;
   language: AppLanguage;
+  showScrollbar: boolean;
+  bottomPaddingClass: string;
   selectedFolderPath: string | null;
   selection: VideoSelectionState;
   clipboardItems: MediaItem[];
@@ -118,6 +120,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   pinnedMap,
   sortConfig,
   language,
+  showScrollbar,
+  bottomPaddingClass,
   selectedFolderPath,
   selection,
   clipboardItems,
@@ -701,178 +705,167 @@ export const VideoTab: React.FC<VideoTabProps> = ({
     const BackIcon = language === 'ar' ? ArrowRight : ArrowLeft;
 
     return (
-      <section className="space-y-5" aria-label={selectedFolder.folderName}>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                onChangeSelection({ mode: null, keys: [] });
-                onSelectFolder(null);
-              }}
-              aria-label={t.headerActions.backToFolders}
-              className="min-w-[44px] min-h-[44px] rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center justify-center transition-colors shrink-0"
-            >
-              <BackIcon className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <h2 className="text-lg font-bold text-[var(--mada-text)] truncate">
-                {selectedFolder.folderName}
-              </h2>
-              <p className="text-xs text-[var(--mada-muted)] truncate">
-                {t.video.videosCount(videos.length)} ·{' '}
-                <span className="font-mono-num">
-                  {formatBytes(selectedFolder.totalSizeBytes, language)}
-                </span>
-              </p>
+      <section
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        aria-label={selectedFolder.folderName}
+      >
+        <SmartRightScrollbar
+          enabled={showScrollbar}
+          resetKey={selectedFolder.folderPath}
+          contentKey={`folder-${selectedFolder.folderPath}-${videos.length}`}
+          scrollbarTestId="video-folder-scrollbar"
+          innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-5`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeSelection({ mode: null, keys: [] });
+                  onSelectFolder(null);
+                }}
+                aria-label={t.headerActions.backToFolders}
+                className="min-w-[44px] min-h-[44px] rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center justify-center transition-colors shrink-0"
+              >
+                <BackIcon className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-[var(--mada-text)] truncate">
+                  {selectedFolder.folderName}
+                </h2>
+                <p className="text-xs text-[var(--mada-muted)] truncate">
+                  {t.video.videosCount(videos.length)} ·{' '}
+                  <span className="font-mono-num">
+                    {formatBytes(selectedFolder.totalSizeBytes, language)}
+                  </span>
+                </p>
+              </div>
             </div>
           </div>
-        </div>
 
-        {videos.length === 0 ? (
-          <div className="mada-card rounded-2xl p-8 text-center space-y-2">
-            <p className="text-sm text-[var(--mada-muted)]">{t.video.noVideosInFolder}</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {videos.map((video) => {
-              const isSelected = selection.mode === 'video' && selectedKeySet.has(video.id);
-              const isNew = isMediaItemNew(video.dateAdded);
-              const isLastWatched =
-                lastWatchedByFolder[selectedFolder.folderPath] === video.id;
+          {videos.length === 0 ? (
+            <div className="mada-card rounded-2xl p-8 text-center space-y-2">
+              <p className="text-sm text-[var(--mada-muted)]">{t.video.noVideosInFolder}</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {videos.map((video) => {
+                const isSelected = selection.mode === 'video' && selectedKeySet.has(video.id);
+                const isNew = isMediaItemNew(video.dateAdded);
+                const isLastWatched =
+                  lastWatchedByFolder[selectedFolder.folderPath] === video.id;
 
-              return (
-                <div
-                  key={video.id}
-                  data-testid={`video-item-${video.id}`}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  onPointerDown={(e) => startCardLongPress(e, video.id, 'video')}
-                  onPointerMove={handleCardPointerMove}
-                  onPointerUp={handleCardRelease}
-                  onTouchEnd={handleCardRelease}
-                  onPointerCancel={handleCardPointerCancel}
-                  onContextMenu={(e) => handleCardContextMenu(e, video.id, 'video')}
-                  className={`mada-card rounded-2xl p-3 flex items-center gap-2.5 transition-all duration-150 relative group ${
-                    isSelected
-                      ? emeraldHaloClass
-                      : isLastWatched
-                        ? 'border-emerald-500/45 bg-emerald-500/[0.04]'
-                        : 'hover:border-emerald-500/45'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={(e) =>
-                      handleGuardedCardClick(e, video.id, () => {
-                        if (selection.mode === 'video') {
-                          toggleItemSelection(video.id, 'video');
-                          return;
-                        }
-                        onPlayVideo(video);
-                      })
-                    }
-                    className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-xl"
+                return (
+                  <div
+                    key={video.id}
+                    data-testid={`video-item-${video.id}`}
+                    data-selected={isSelected ? 'true' : 'false'}
+                    onPointerDown={(e) => startCardLongPress(e, video.id, 'video')}
+                    onPointerMove={handleCardPointerMove}
+                    onPointerUp={handleCardRelease}
+                    onTouchEnd={handleCardRelease}
+                    onPointerCancel={handleCardPointerCancel}
+                    onContextMenu={(e) => handleCardContextMenu(e, video.id, 'video')}
+                    className={`mada-card rounded-2xl p-3 flex items-center gap-2.5 transition-all duration-150 relative group ${
+                      isSelected
+                        ? emeraldHaloClass
+                        : isLastWatched
+                          ? 'border-emerald-500/45 bg-emerald-500/[0.04]'
+                          : 'hover:border-emerald-500/45'
+                    }`}
                   >
-                    <div
-                      className={`relative w-28 h-16 rounded-xl overflow-hidden shrink-0 bg-gradient-to-br ${
-                        video.posterGradient || 'from-emerald-950 via-zinc-900 to-zinc-950'
-                      } border border-white/10 flex items-center justify-center`}
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        handleGuardedCardClick(e, video.id, () => {
+                          if (selection.mode === 'video') {
+                            toggleItemSelection(video.id, 'video');
+                            return;
+                          }
+                          onPlayVideo(video);
+                        })
+                      }
+                      className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-xl"
                     >
-                      {!video.isStream && (
-                        <video
-                          src={video.uri}
-                          muted
-                          preload="metadata"
-                          playsInline
-                          className="w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform duration-200"
-                        />
-                      )}
-                      <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                        <span className="w-8 h-8 rounded-full bg-black/60 backdrop-blur-sm flex items-center justify-center border border-white/20">
-                          <Play className="w-3.5 h-3.5 fill-white text-white" />
-                        </span>
-                      </div>
-                      <span className="absolute bottom-1 end-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono-num text-white">
-                        {formatDuration(video.durationMs)}
-                      </span>
-                    </div>
+                      <VideoThumbnail video={video} />
 
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <h3 className="text-sm font-semibold text-[var(--mada-text)] line-clamp-2">
-                        {video.title}
-                      </h3>
-                      {(isNew || isLastWatched) && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isLastWatched && (
-                            <span
-                              data-testid={`badge-last-watched-${video.id}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600/20 border border-emerald-500/45 text-emerald-400 text-[10px] font-bold"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              <span>{t.video.lastWatchedBadge}</span>
-                            </span>
-                          )}
-                          {isNew && (
-                            <span
-                              data-testid={`badge-new-${video.id}`}
-                              className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[10px] font-bold"
-                            >
-                              {t.video.newBadge}
-                            </span>
-                          )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-sm font-semibold text-[var(--mada-text)] line-clamp-2">
+                          {video.title}
+                        </h3>
+                        {(isNew || isLastWatched) && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isLastWatched && (
+                              <span
+                                data-testid={`badge-last-watched-${video.id}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600/20 border border-emerald-500/45 text-emerald-400 text-[10px] font-bold"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>{t.video.lastWatchedBadge}</span>
+                              </span>
+                            )}
+                            {isNew && (
+                              <span
+                                data-testid={`badge-new-${video.id}`}
+                                className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[10px] font-bold"
+                              >
+                                {t.video.newBadge}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1.5 text-xs text-[var(--mada-muted)]">
+                          <span className="font-mono-num">
+                            {formatBytes(video.sizeBytes, language)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {video.isStream
+                              ? t.video.streamBadge
+                              : video.mimeType.split('/')[1]?.toUpperCase() || 'MP4'}
+                          </span>
                         </div>
-                      )}
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--mada-muted)]">
-                        <span className="font-mono-num">
-                          {formatBytes(video.sizeBytes, language)}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {video.isStream
-                            ? t.video.streamBadge
-                            : video.mimeType.split('/')[1]?.toUpperCase() || 'MP4'}
-                        </span>
                       </div>
-                    </div>
-                  </button>
+                    </button>
 
-                  {selection.mode === 'video' ? (
-                    <button
-                      type="button"
-                      aria-label={video.title}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleGuardedCardClick(e, video.id, () =>
-                          toggleItemSelection(video.id, 'video')
-                        );
-                      }}
-                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
-                        isSelected
-                          ? 'bg-[#10B981] border-[#10B981] text-white'
-                          : 'border-[var(--mada-border)] bg-black/20'
-                      }`}
-                    >
-                      {isSelected && <Check className="w-4 h-4 stroke-[3]" />}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`${t.video.folderOptions} — ${video.title}`}
-                      data-testid={`video-menu-${video.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onChangeSelection({ mode: 'video', keys: [video.id] });
-                      }}
-                      className="min-w-[38px] min-h-[44px] rounded-xl flex items-center justify-center text-[var(--mada-muted)] hover:text-[var(--mada-text)] hover:bg-white/5 transition-colors shrink-0"
-                    >
-                      <MoreVertical className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                    {selection.mode === 'video' ? (
+                      <button
+                        type="button"
+                        aria-label={video.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleGuardedCardClick(e, video.id, () =>
+                            toggleItemSelection(video.id, 'video')
+                          );
+                        }}
+                        className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                          isSelected
+                            ? 'bg-[#10B981] border-[#10B981] text-white'
+                            : 'border-[var(--mada-border)] bg-black/20'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-4 h-4 stroke-[3]" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`${t.video.folderOptions} — ${video.title}`}
+                        data-testid={`video-menu-${video.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChangeSelection({ mode: 'video', keys: [video.id] });
+                        }}
+                        className="min-w-[38px] min-h-[44px] rounded-xl flex items-center justify-center text-[var(--mada-muted)] hover:text-[var(--mada-text)] hover:bg-white/5 transition-colors shrink-0"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SmartRightScrollbar>
 
         {renderPasteAndDock()}
         {renderModals()}
@@ -926,26 +919,12 @@ export const VideoTab: React.FC<VideoTabProps> = ({
           }
           className="flex-1 min-w-0 flex items-center gap-3.5 text-start focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-xl"
         >
-          {/* Folder Preview Thumbnail */}
+          {/* Natural MIRVA Emerald Folder Icon Card */}
           <div
-            className={`relative w-20 h-16 rounded-xl overflow-hidden shrink-0 bg-gradient-to-br ${
-              folder.posterGradient || 'from-emerald-950 via-zinc-900 to-zinc-950'
-            } border border-white/10 flex items-center justify-center`}
+            data-testid={`video-folder-icon-${folder.folderName}`}
+            className="w-12 h-12 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] shrink-0"
           >
-            {folder.previewUri ? (
-              <video
-                src={folder.previewUri}
-                muted
-                preload="metadata"
-                playsInline
-                className="w-full h-full object-cover opacity-80"
-              />
-            ) : (
-              <Film className="w-6 h-6 text-emerald-400/70" />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent flex items-end p-1.5">
-              <Folder className="w-3.5 h-3.5 text-emerald-400" />
-            </div>
+            <Folder className="w-6 h-6" />
           </div>
 
           <div className="min-w-0 flex-1 space-y-1">
@@ -1011,85 +990,95 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   };
 
   return (
-    <section className="space-y-5" aria-label={t.video.foldersTitle}>
-      {/* Compact Video Playlists Bar at Top of Video Tab */}
-      <div className="flex items-center justify-between gap-3">
-        <button
-          type="button"
-          data-testid="btn-open-playlists"
-          onClick={() => onSetActiveFileModal('playlists_manager')}
-          className="min-h-[40px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/50 text-xs font-bold text-[var(--mada-text)] inline-flex items-center gap-2 transition-colors"
-        >
-          <ListVideo className="w-4 h-4 text-emerald-500" />
-          <span>{t.playlists.chipLabel}</span>
-          {playlists.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono-num text-[11px]">
-              {playlists.length}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {folders.length === 0 ? (
-        <div
-          data-testid="video-empty-state"
-          className="mada-card rounded-3xl p-8 text-center space-y-5 border border-emerald-500/20"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
-            <Folder className="w-7 h-7" />
-          </div>
-          <div className="space-y-1.5 max-w-sm mx-auto">
-            <h2 className="text-base font-bold text-[var(--mada-text)]">
-              {t.video.emptyTitle}
-            </h2>
-            <p className="text-xs text-[var(--mada-muted)] leading-relaxed">
-              {t.video.emptySubtitle}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              data-testid="btn-video-empty-import"
-              onClick={onOpenImportModal}
-              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-            >
-              <Upload className="w-4 h-4" />
-              <span>{t.video.importDirectBtn}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="btn-video-empty-stream"
-              onClick={onOpenStreamModal}
-              className="min-h-[44px] px-4 rounded-xl mada-elevated hover:border-emerald-500/45 text-[var(--mada-text)] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-            >
-              <Link2 className="w-4 h-4 text-emerald-500" />
-              <span>{t.video.streamDirectBtn}</span>
-            </button>
-          </div>
+    <section
+      className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      aria-label={t.video.foldersTitle}
+    >
+      <SmartRightScrollbar
+        enabled={showScrollbar}
+        contentKey={`video-root-${folders.length}-${pinnedFolders.length}`}
+        scrollbarTestId="video-root-scrollbar"
+        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-5`}
+      >
+        {/* Compact Video Playlists Bar at Top of Video Tab */}
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            data-testid="btn-open-playlists"
+            onClick={() => onSetActiveFileModal('playlists_manager')}
+            className="min-h-[40px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/50 text-xs font-bold text-[var(--mada-text)] inline-flex items-center gap-2 transition-colors"
+          >
+            <ListVideo className="w-4 h-4 text-emerald-500" />
+            <span>{t.playlists.chipLabel}</span>
+            {playlists.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono-num text-[11px]">
+                {playlists.length}
+              </span>
+            )}
+          </button>
         </div>
-      ) : (
-        <>
-          {pinnedFolders.length > 0 && (
+
+        {folders.length === 0 ? (
+          <div
+            data-testid="video-empty-state"
+            className="mada-card rounded-3xl p-8 text-center space-y-5 border border-emerald-500/20"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
+              <Folder className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5 max-w-sm mx-auto">
+              <h2 className="text-base font-bold text-[var(--mada-text)]">
+                {t.video.emptyTitle}
+              </h2>
+              <p className="text-xs text-[var(--mada-muted)] leading-relaxed">
+                {t.video.emptySubtitle}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                data-testid="btn-video-empty-import"
+                onClick={onOpenImportModal}
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                <span>{t.video.importDirectBtn}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-video-empty-stream"
+                onClick={onOpenStreamModal}
+                className="min-h-[44px] px-4 rounded-xl mada-elevated hover:border-emerald-500/45 text-[var(--mada-text)] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+              >
+                <Link2 className="w-4 h-4 text-emerald-500" />
+                <span>{t.video.streamDirectBtn}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {pinnedFolders.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="text-xs font-semibold text-[var(--mada-muted)] tracking-wide">
+                  {t.video.pinnedSection}
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {pinnedFolders.map(renderFolderCard)}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-3">
               <h2 className="text-xs font-semibold text-[var(--mada-muted)] tracking-wide">
-                {t.video.pinnedSection}
+                {pinnedFolders.length > 0 ? t.video.allFolders : t.video.foldersTitle}
               </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {pinnedFolders.map(renderFolderCard)}
+                {regularFolders.map(renderFolderCard)}
               </div>
             </div>
-          )}
-
-          <div className="space-y-3">
-            <h2 className="text-xs font-semibold text-[var(--mada-muted)] tracking-wide">
-              {pinnedFolders.length > 0 ? t.video.allFolders : t.video.foldersTitle}
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {regularFolders.map(renderFolderCard)}
-            </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </SmartRightScrollbar>
 
       {renderPasteAndDock()}
       {renderModals()}

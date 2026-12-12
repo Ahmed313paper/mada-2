@@ -22,6 +22,8 @@ export interface NativeMediaRecord {
   sizeBytes: number;
   dateAdded: number;
   uri: string;
+  thumbnailUri?: string;
+  artworkUri?: string;
   mimeType: string;
   kind?: MediaKind;
 }
@@ -32,6 +34,10 @@ export interface MadaMediaStorePluginInterface {
     totalCount: number;
     scannedAt: number;
   }>;
+  setScreenOrientation?(options: {
+    orientation: 'landscape' | 'portrait' | 'unlock';
+  }): Promise<{ orientation: string }>;
+  setImmersiveMode?(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   deleteMedia?(options: { uris: string[] }): Promise<{ deletedCount: number }>;
   deleteMediaFile?(options: { filePath?: string; uri?: string }): Promise<{
     deleted: boolean;
@@ -112,6 +118,8 @@ export async function scanDeviceMedia(): Promise<ScanResult> {
         sizeBytes: Number(rec.sizeBytes) || 0,
         dateAdded: Number(rec.dateAdded) || Math.floor(Date.now() / 1000),
         uri: Capacitor.convertFileSrc(rec.uri),
+        thumbnailUri: rec.thumbnailUri ? Capacitor.convertFileSrc(rec.thumbnailUri) : undefined,
+        artworkUri: rec.artworkUri ? Capacitor.convertFileSrc(rec.artworkUri) : undefined,
         mimeType: rec.mimeType || (kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
         kind,
       };
@@ -128,6 +136,45 @@ export async function scanDeviceMedia(): Promise<ScanResult> {
     source: 'web-local',
     scannedAt: Date.now(),
   };
+}
+
+export async function setNativeScreenOrientation(
+  orientation: 'landscape' | 'portrait' | 'unlock'
+): Promise<void> {
+  if (isNativeAndroidOrIOS() && typeof MadaMediaStore.setScreenOrientation === 'function') {
+    try {
+      await MadaMediaStore.setScreenOrientation({ orientation });
+    } catch {
+      // Fall through to web Screen Orientation API fallback
+    }
+  }
+
+  try {
+    const orientationApi = (
+      typeof screen !== 'undefined' ? screen.orientation : undefined
+    ) as unknown as {
+      lock?: (o: string) => Promise<void>;
+      unlock?: () => void;
+    };
+    if (orientation === 'unlock') {
+      orientationApi?.unlock?.();
+    } else if (typeof orientationApi?.lock === 'function') {
+      await orientationApi.lock(orientation).catch(() => undefined);
+    }
+  } catch {
+    // Ignore unsupported web orientation API
+  }
+}
+
+export async function setNativeImmersiveMode(enabled: boolean): Promise<void> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.setImmersiveMode !== 'function') {
+    return;
+  }
+  try {
+    await MadaMediaStore.setImmersiveMode({ enabled });
+  } catch {
+    // Ignore unsupported immersive mode errors
+  }
 }
 
 export async function deleteNativeMediaFiles(

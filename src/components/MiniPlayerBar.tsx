@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pause, Play, SkipForward } from 'lucide-react';
+import { Pause, Play, SkipForward, X } from 'lucide-react';
 import { AppLanguage, MiniPlayerState } from '../types/media';
 import { getTranslations } from '../utils/i18n';
 import { AudioArtwork } from './AudioArtwork';
@@ -11,6 +11,7 @@ interface MiniPlayerBarProps {
   hasNextTrack?: boolean;
   onTogglePlay: () => void;
   onNextTrack?: () => void;
+  onClose: () => void;
   onExpand: (state: MiniPlayerState) => void;
 }
 
@@ -20,6 +21,7 @@ export const MiniPlayerBar: React.FC<MiniPlayerBarProps> = ({
   hasNextTrack = false,
   onTogglePlay,
   onNextTrack,
+  onClose,
   onExpand,
 }) => {
   const t = getTranslations(language);
@@ -101,6 +103,16 @@ export const MiniPlayerBar: React.FC<MiniPlayerBarProps> = ({
               <SkipForward className="w-4 h-4" />
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="btn-mini-close"
+            aria-label={t.miniPlayer.close}
+            onClick={onClose}
+            className="min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center shrink-0 text-[var(--mada-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       </div>
     </div>

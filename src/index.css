@@ -43,12 +43,23 @@ html[data-theme="light"] {
 
 * {
   -webkit-tap-highlight-color: transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 html,
 body,
 #root {
+  width: 100%;
   min-height: 100%;
+  margin: 0;
+  padding: 0;
   background-color: var(--mada-bg);
   color: var(--mada-text);
   font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -56,6 +67,19 @@ body,
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   overscroll-behavior-y: contain;
+  overflow-x: hidden;
+}
+
+.mada-scroll-container {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mada-scroll-container::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 input,

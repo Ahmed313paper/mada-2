@@ -87,6 +87,7 @@ export interface MediaItem {
   isSample?: boolean;
   hasNomedia?: boolean;
   posterGradient?: string;
+  thumbnailUri?: string;
   artworkUri?: string;
   defaultLrc?: string;
   defaultSrt?: string;

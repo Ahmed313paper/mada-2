@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3, Music, Video } from 'lucide-react';
 
 interface AudioArtworkProps {
@@ -20,25 +20,38 @@ export const AudioArtwork: React.FC<AudioArtworkProps> = ({
   isPlaying = false,
   isVideoBackground = false,
 }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [artworkUri]);
+
+  const showArtwork = Boolean(artworkUri) && !imgFailed;
+
   return (
     <div
       className={`relative overflow-hidden shrink-0 flex items-center justify-center ${sizeClass} ${
         isCurrent
-          ? 'bg-gradient-to-br from-emerald-600/35 via-emerald-900/50 to-zinc-950 border border-emerald-500/40 text-[#10B981]'
-          : 'bg-gradient-to-br from-emerald-500/15 via-emerald-950/35 to-zinc-900/90 border border-white/10 text-emerald-500'
+          ? 'bg-gradient-to-br from-[#10B981]/30 via-emerald-950/60 to-zinc-950 border border-[#10B981]/45 text-[#10B981]'
+          : 'bg-gradient-to-br from-[#10B981]/15 via-emerald-950/35 to-zinc-900/90 border border-[#10B981]/25 text-[#10B981]'
       }`}
     >
-      {artworkUri ? (
+      {showArtwork ? (
         <img
           src={artworkUri}
           alt={title}
+          loading="lazy"
           referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
           className="w-full h-full object-cover"
         />
       ) : isVideoBackground ? (
         <Video className={iconClass} />
       ) : isCurrent ? (
-        <Disc3 className={`${iconClass} ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
+        <Disc3
+          className={`${iconClass} ${isPlaying ? 'animate-spin' : ''}`}
+          style={{ animationDuration: '6s' }}
+        />
       ) : (
         <Music className={iconClass} />
       )}
