@@ -27,7 +27,7 @@ jobs:
 
       - name: Install dependencies and build web bundle
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Prepare Capacitor JSON config and add Android platform
