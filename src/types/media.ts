@@ -80,6 +80,7 @@ export interface MediaItem {
   sizeBytes: number;
   dateAdded: number;
   uri: string;
+  contentUri?: string;
   filePath?: string;
   mimeType: string;
   kind: MediaKind;

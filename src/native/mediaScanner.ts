@@ -22,6 +22,7 @@ export interface NativeMediaRecord {
   sizeBytes: number;
   dateAdded: number;
   uri: string;
+  contentUri?: string;
   thumbnailUri?: string;
   artworkUri?: string;
   artworkFilePath?: string;
@@ -61,10 +62,13 @@ export interface MadaMediaStorePluginInterface {
     id?: string;
     filePath?: string;
     uri?: string;
+    contentUri?: string;
+    displayName?: string;
   }): Promise<{
     moved: boolean;
     mode: 'staged' | 'metadata-hide';
     originalPath: string;
+    contentUri?: string;
     trashPath: string;
     uri: string;
   }>;
@@ -75,13 +79,25 @@ export interface MadaMediaStorePluginInterface {
     restored: boolean;
     filePath: string;
     uri: string;
+    contentUri?: string;
   }>;
   permanentlyDeleteMedia?(options: {
     trashPath?: string;
     originalPath?: string;
     uri?: string;
+    contentUri?: string;
   }): Promise<{
     deleted: boolean;
+  }>;
+  getDeviceVolume?(): Promise<{
+    level: number;
+    maxLevel: number;
+    percent: number;
+  }>;
+  setDeviceVolume?(options: { percent: number }): Promise<{
+    level: number;
+    maxLevel: number;
+    percent: number;
   }>;
   requestNotificationPermission?(): Promise<{ granted: boolean }>;
   updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
@@ -172,6 +188,7 @@ export async function scanDeviceMedia(): Promise<ScanResult> {
         sizeBytes: Number(rec.sizeBytes) || 0,
         dateAdded: Number(rec.dateAdded) || Math.floor(Date.now() / 1000),
         uri: Capacitor.convertFileSrc(rec.uri),
+        contentUri: rec.contentUri,
         thumbnailUri: rec.thumbnailUri ? Capacitor.convertFileSrc(rec.thumbnailUri) : undefined,
         artworkUri: rec.artworkUri ? Capacitor.convertFileSrc(rec.artworkUri) : undefined,
         artworkFilePath: rec.artworkFilePath,
@@ -236,17 +253,23 @@ export async function moveNativeMediaToTrash(options: {
   id: string;
   filePath?: string;
   uri: string;
+  contentUri?: string;
+  displayName?: string;
 }): Promise<{
   moved: boolean;
+  cancelled?: boolean;
   mode: 'staged' | 'metadata-hide';
   originalPath: string;
+  contentUri?: string;
   trashPath: string;
   uri: string;
 }> {
   const fallback = {
     moved: false,
+    cancelled: false,
     mode: 'metadata-hide' as const,
     originalPath: options.filePath || '',
+    contentUri: options.contentUri,
     trashPath: '',
     uri: options.uri,
   };
@@ -254,7 +277,7 @@ export async function moveNativeMediaToTrash(options: {
   if (
     !isNativeAndroidOrIOS() ||
     typeof MadaMediaStore.moveToTrash !== 'function' ||
-    (!options.filePath && options.uri.startsWith('blob:'))
+    (!options.filePath && !options.contentUri && options.uri.startsWith('blob:'))
   ) {
     return fallback;
   }
@@ -264,15 +287,27 @@ export async function moveNativeMediaToTrash(options: {
       id: options.id,
       filePath: options.filePath,
       uri: options.uri,
+      contentUri: options.contentUri,
+      displayName: options.displayName,
     });
     return {
       moved: Boolean(res.moved),
+      cancelled: false,
       mode: res.mode === 'staged' ? 'staged' : 'metadata-hide',
       originalPath: res.originalPath || options.filePath || '',
+      contentUri: res.contentUri || options.contentUri,
       trashPath: res.trashPath || '',
       uri: res.uri ? Capacitor.convertFileSrc(res.uri) : options.uri,
     };
-  } catch {
+  } catch (err) {
+    const code = (err as { code?: string; message?: string })?.code || '';
+    const msg = (err as { message?: string })?.message || '';
+    if (code === 'USER_CANCELLED' || msg.includes('USER_CANCELLED') || msg.toLowerCase().includes('cancelled')) {
+      return {
+        ...fallback,
+        cancelled: true,
+      };
+    }
     return fallback;
   }
 }
@@ -280,7 +315,7 @@ export async function moveNativeMediaToTrash(options: {
 export async function restoreNativeMediaFromTrash(options: {
   trashPath?: string;
   originalPath?: string;
-}): Promise<{ restored: boolean; filePath: string; uri: string }> {
+}): Promise<{ restored: boolean; filePath: string; uri: string; contentUri?: string }> {
   if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.restoreFromTrash !== 'function') {
     return {
       restored: true,
@@ -298,6 +333,7 @@ export async function restoreNativeMediaFromTrash(options: {
       restored: Boolean(res.restored),
       filePath: res.filePath || options.originalPath || '',
       uri: res.uri ? Capacitor.convertFileSrc(res.uri) : '',
+      contentUri: res.contentUri,
     };
   } catch {
     return {
@@ -312,11 +348,12 @@ export async function permanentlyDeleteNativeMedia(options: {
   trashPath?: string;
   originalPath?: string;
   uri?: string;
+  contentUri?: string;
 }): Promise<boolean> {
   if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.permanentlyDeleteMedia !== 'function') {
     return false;
   }
-  if (!options.trashPath && !options.originalPath && options.uri?.startsWith('blob:')) {
+  if (!options.trashPath && !options.originalPath && !options.contentUri && options.uri?.startsWith('blob:')) {
     return false;
   }
 
@@ -325,10 +362,50 @@ export async function permanentlyDeleteNativeMedia(options: {
       trashPath: options.trashPath || '',
       originalPath: options.originalPath || '',
       uri: options.uri || '',
+      contentUri: options.contentUri || '',
     });
     return Boolean(res.deleted);
   } catch {
     return false;
+  }
+}
+
+export interface NativeDeviceVolumeResult {
+  level: number;
+  maxLevel: number;
+  percent: number;
+}
+
+export async function getNativeDeviceVolume(): Promise<NativeDeviceVolumeResult | null> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.getDeviceVolume !== 'function') {
+    return null;
+  }
+  try {
+    const res = await MadaMediaStore.getDeviceVolume();
+    return {
+      level: Number(res.level) || 0,
+      maxLevel: Math.max(1, Number(res.maxLevel) || 15),
+      percent: Math.max(0, Math.min(100, Math.round(Number(res.percent) || 0))),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativeDeviceVolume(percent: number): Promise<NativeDeviceVolumeResult | null> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.setDeviceVolume !== 'function') {
+    return null;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  try {
+    const res = await MadaMediaStore.setDeviceVolume({ percent: clamped });
+    return {
+      level: Number(res.level) || 0,
+      maxLevel: Math.max(1, Number(res.maxLevel) || 15),
+      percent: Math.max(0, Math.min(100, Math.round(Number(res.percent) || clamped))),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -389,7 +466,7 @@ export async function triggerNativeHaptic(): Promise<void> {
 
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(25);
+      navigator.vibrate(18);
     }
   } catch {
     // Ignore unsupported web vibration API

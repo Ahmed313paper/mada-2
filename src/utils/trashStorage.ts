@@ -7,6 +7,7 @@ export interface TrashedMediaItem {
   id: string;
   title: string;
   originalPath: string;
+  contentUri?: string;
   trashPath: string;
   uri: string;
   size: number;
@@ -19,8 +20,10 @@ export interface TrashedMediaItem {
 
 export interface NativeTrashMoveResult {
   moved?: boolean;
+  cancelled?: boolean;
   mode?: 'staged' | 'metadata-hide';
   originalPath?: string;
+  contentUri?: string;
   trashPath?: string;
   uri?: string;
 }
@@ -33,6 +36,7 @@ export function createTrashedMediaItem(
   const trashedAt = now;
   const expiresAt = trashedAt + TRASH_RETENTION_MS;
   const originalPath = nativeResult?.originalPath || item.filePath || '';
+  const contentUri = nativeResult?.contentUri || item.contentUri;
   const trashPath = nativeResult?.trashPath || '';
   const uri = nativeResult?.uri || item.uri;
 
@@ -40,6 +44,7 @@ export function createTrashedMediaItem(
     id: item.id,
     title: item.title,
     originalPath,
+    contentUri,
     trashPath,
     uri,
     size: Number(item.sizeBytes) || 0,
@@ -50,6 +55,7 @@ export function createTrashedMediaItem(
     originalItem: {
       ...item,
       filePath: originalPath || item.filePath,
+      contentUri: contentUri || item.contentUri,
     },
   };
 }

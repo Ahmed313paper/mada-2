@@ -86,6 +86,9 @@ import {
 import { useMediaSession } from '../hooks/useMediaSession';
 import {
   clearNativeMusicMediaSession,
+  getNativeDeviceVolume,
+  isNativeAndroidOrIOS,
+  setNativeDeviceVolume,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
   triggerNativeHaptic,
@@ -425,6 +428,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     longPressTimer: number | null;
   } | null>(null);
   const lastTapRef = useRef<{ time: number; zone: 'left' | 'center' | 'right' } | null>(null);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const hasTriggeredSpeedHapticRef = useRef(false);
+  const lastSentDeviceVolRef = useRef<number | null>(null);
+
+  const applyVolumePercent = (nextPct: number) => {
+    const clamped = Math.max(0, Math.min(200, Math.round(nextPct)));
+    setVolumePct(clamped);
+    if (isNativeAndroidOrIOS()) {
+      const hwPct = Math.max(0, Math.min(100, clamped));
+      if (lastSentDeviceVolRef.current !== hwPct) {
+        lastSentDeviceVolRef.current = hwPct;
+        void setNativeDeviceVolume(hwPct);
+      }
+    }
+  };
 
   const showTransientHud = (
     payload: {
@@ -630,6 +648,35 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [keepScreenOn, item?.id]);
 
+  // Sync hardware device media volume (AudioManager.STREAM_MUSIC) on open & hardware volume button presses
+  useEffect(() => {
+    if (!isPlayerOpen || !isNativeAndroidOrIOS()) return;
+    let active = true;
+
+    void getNativeDeviceVolume().then((res) => {
+      if (!active || !res) return;
+      lastSentDeviceVolRef.current = res.percent;
+      setVolumePct(res.percent);
+    });
+
+    const handleDeviceVolumeChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ percent?: number }>).detail;
+      const pct = detail?.percent;
+      if (typeof pct !== 'number' || !Number.isFinite(pct)) return;
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      // Avoid overwriting live vertical volume drag while finger is moving
+      if (gestureRef.current?.mode === 'volume') return;
+      lastSentDeviceVolRef.current = clamped;
+      setVolumePct(clamped);
+    };
+
+    window.addEventListener('mada:deviceVolumeChanged', handleDeviceVolumeChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('mada:deviceVolumeChanged', handleDeviceVolumeChanged);
+    };
+  }, [isPlayerOpen]);
+
   useEffect(() => {
     return () => {
       if (fadePauseTimerRef.current !== null) window.clearTimeout(fadePauseTimerRef.current);
@@ -637,6 +684,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (hudAutoHideTimerRef.current !== null) window.clearTimeout(hudAutoHideTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current);
+      if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
       if (restoreOrientationTimerRef.current !== null) {
         window.clearTimeout(restoreOrientationTimerRef.current);
       }
@@ -786,7 +834,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }
         : null;
 
-    if (clampedVol <= 100) {
+    // On native Android, keep <video> at 100% unmuted so hardware AudioManager.STREAM_MUSIC controls true volume
+    if (isNativeAndroidOrIOS()) {
+      el.muted = false;
+      el.volume = 1;
+      if (clampedVol <= 100) {
+        if (graph?.gain) {
+          graph.gain.gain.setTargetAtTime(1, graph.ctx.currentTime, 0.015);
+        }
+      } else if (graph?.gain) {
+        if (graph.ctx.state === 'suspended') {
+          graph.ctx.resume().catch(() => undefined);
+        }
+        graph.gain.gain.setTargetAtTime(clampedVol / 100, graph.ctx.currentTime, 0.015);
+      }
+    } else if (clampedVol <= 100) {
       el.volume = clampedVol / 100;
       if (graph?.gain) {
         graph.gain.gain.setTargetAtTime(1, graph.ctx.currentTime, 0.015);
@@ -1371,12 +1433,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       return;
     }
 
+    hasTriggeredSpeedHapticRef.current = false;
     const { zone, touchHalf } = getStageZone(e.clientX);
     const longPressTimer = window.setTimeout(() => {
       if (gestureRef.current && gestureRef.current.mode === 'idle') {
         gestureRef.current.mode = 'boost';
         gestureRef.current.longPressTimer = null;
-        void triggerNativeHaptic();
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
+        if (!hasTriggeredSpeedHapticRef.current) {
+          hasTriggeredSpeedHapticRef.current = true;
+          void triggerNativeHaptic();
+        }
         setIsBoosted(true);
         setControlsVisible(false);
         onChangePopover('none');
@@ -1443,6 +1514,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const lockedAxis = resolveGestureAxisLock(dx, dy);
       if (!lockedAxis) return;
 
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+
       if (zoomScale > 1.03) {
         g.mode = 'pan';
       } else if (lockedAxis === 'horizontal') {
@@ -1468,7 +1545,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     } else if (g.mode === 'volume') {
       const deltaPct = Math.round((-dy / (stageH * 0.65)) * 100);
       const nextVol = Math.max(0, Math.min(100, g.startVolume + deltaPct));
-      setVolumePct(nextVol);
+      applyVolumePercent(nextVol);
       showTransientHud({
         type: 'volume',
         label: `${nextVol}`,
@@ -1523,6 +1600,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       window.clearTimeout(g.longPressTimer);
       g.longPressTimer = null;
     }
+    hasTriggeredSpeedHapticRef.current = false;
 
     if (g.mode === 'boost') {
       setIsBoosted(false);
@@ -1544,16 +1622,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       return;
     }
 
-    // Tap detection (single tap closes popover or toggles controls; 3-zone double-tap seeks / play-pauses)
+    // Tap detection: separate 240ms delayed single-tap HUD toggle from double-tap seeking
+    // so double-tap seek keeps full-screen completely clean without popping up top/bottom bars.
     if (g.mode === 'idle') {
       if (openPopover !== 'none') {
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
         onChangePopover('none');
         gestureRef.current = null;
         return;
       }
       const now = Date.now();
       const prevTap = lastTapRef.current;
-      if (prevTap && now - prevTap.time < 300 && prevTap.zone === g.zone) {
+      if (prevTap && now - prevTap.time < 240 && prevTap.zone === g.zone) {
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
         lastTapRef.current = null;
         const skip = gestureSettings.doubleTapSeekSec;
         if (g.zone === 'center') {
@@ -1580,7 +1668,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }
       } else {
         lastTapRef.current = { time: now, zone: g.zone };
-        setControlsVisible((v) => !v);
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+        }
+        singleTapTimerRef.current = window.setTimeout(() => {
+          singleTapTimerRef.current = null;
+          setControlsVisible((v) => !v);
+        }, 240);
       }
     }
 
@@ -1621,6 +1715,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     <div
       ref={playerRootRef}
       data-testid="video-player-modal"
+      onContextMenu={(e) => e.preventDefault()}
       className="fixed inset-0 w-full h-[100dvh] z-50 bg-black text-white overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
@@ -2476,7 +2571,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   max={200}
                   step={5}
                   value={volumePct}
-                  onChange={(e) => setVolumePct(Number(e.target.value))}
+                  onChange={(e) => applyVolumePercent(Number(e.target.value))}
                   aria-label={t.player.audioBoostTitle}
                   className="w-full accent-emerald-500 cursor-pointer"
                 />
@@ -2485,7 +2580,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     <button
                       key={pct}
                       type="button"
-                      onClick={() => setVolumePct(pct)}
+                      onClick={() => applyVolumePercent(pct)}
                       className={`h-8 rounded-lg border font-semibold ${
                         volumePct === pct
                           ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'

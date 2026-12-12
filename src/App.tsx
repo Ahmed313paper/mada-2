@@ -433,6 +433,7 @@ export default function App() {
         trashPath: entry.trashPath,
         originalPath: entry.originalPath,
         uri: entry.uri,
+        contentUri: entry.contentUri || entry.originalItem.contentUri,
       });
     }
   }, []);
@@ -978,21 +979,36 @@ export default function App() {
         triggerImportToast(t.trash.movedToTrashToast(videos.length));
       }
 
-      // Stage each file natively into mada_trash (falls back cleanly to metadata-hide on scoped storage)
+      // Stage each file privately in mada_trash and immediately delete original from public device storage
       for (let i = 0; i < videos.length; i++) {
         const video = videos[i];
         const initial = initialEntries[i];
+        const displayName = video.filePath
+          ? video.filePath.split(/[/\\]/).pop()
+          : `${video.title}.mp4`;
         const nativeMove = await moveNativeMediaToTrash({
           id: video.id,
           filePath: video.filePath,
           uri: video.uri,
+          contentUri: video.contentUri,
+          displayName,
         });
+
+        if (nativeMove.cancelled) {
+          // User cancelled Android system delete confirmation -> restore cleanly with zero duplicates
+          setTrashItems((prev) => prev.filter((entry) => entry.id !== video.id));
+          continue;
+        }
 
         if (nativeMove.moved || nativeMove.trashPath) {
           const finalized = createTrashedMediaItem(video, nativeMove, initial.trashedAt);
           setTrashItems((prev) =>
             prev.map((entry) => (entry.id === video.id ? finalized : entry))
           );
+          if (!video.uri.startsWith('blob:')) {
+            setMediaItems((prev) => prev.filter((m) => m.id !== video.id));
+            void deleteMediaFromStore([video.id]);
+          }
         }
       }
     },
@@ -1204,12 +1220,23 @@ export default function App() {
         triggerImportToast(t.trash.movedLastVideoToast);
       }
 
-      // Stage file natively in mada_trash (falls back cleanly to metadata-hide on scoped storage)
+      // Stage file privately in mada_trash and immediately delete original from public device storage
+      const displayName = targetVideo.filePath
+        ? targetVideo.filePath.split(/[/\\]/).pop()
+        : `${targetVideo.title}.mp4`;
       const nativeMove = await moveNativeMediaToTrash({
         id: targetVideo.id,
         filePath: targetVideo.filePath,
         uri: targetVideo.uri,
+        contentUri: targetVideo.contentUri,
+        displayName,
       });
+
+      if (nativeMove.cancelled) {
+        // User cancelled Android system delete confirmation -> roll back optimistic trash entry
+        setTrashItems((prev) => prev.filter((entry) => entry.id !== targetVideo.id));
+        return;
+      }
 
       if (nativeMove.moved || nativeMove.trashPath) {
         const finalizedEntry = createTrashedMediaItem(
@@ -1220,6 +1247,10 @@ export default function App() {
         setTrashItems((prev) =>
           prev.map((entry) => (entry.id === targetVideo.id ? finalizedEntry : entry))
         );
+        if (!targetVideo.uri.startsWith('blob:')) {
+          setMediaItems((prev) => prev.filter((m) => m.id !== targetVideo.id));
+          void deleteMediaFromStore([targetVideo.id]);
+        }
       }
     },
     [
@@ -1244,6 +1275,7 @@ export default function App() {
         ...entry.originalItem,
         filePath: restored.filePath || entry.originalItem.filePath,
         uri: restored.uri || entry.originalItem.uri,
+        contentUri: restored.contentUri || entry.contentUri || entry.originalItem.contentUri,
       };
 
       setMediaItems((prev) => {
@@ -1290,6 +1322,7 @@ export default function App() {
         trashPath: entry.trashPath,
         originalPath: entry.originalPath,
         uri: entry.uri,
+        contentUri: entry.contentUri || entry.originalItem.contentUri,
       });
 
       triggerImportToast(t.trash.permanentlyDeletedToast);
@@ -1323,6 +1356,7 @@ export default function App() {
         trashPath: entry.trashPath,
         originalPath: entry.originalPath,
         uri: entry.uri,
+        contentUri: entry.contentUri || entry.originalItem.contentUri,
       });
     }
 

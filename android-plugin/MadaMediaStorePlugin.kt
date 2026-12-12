@@ -1,15 +1,21 @@
 package com.mirva.mada
 
 import android.Manifest
+import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.BroadcastReceiver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.media.ThumbnailUtils
@@ -21,7 +27,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.util.Size
-import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -39,6 +44,7 @@ import com.getcapacitor.annotation.PermissionCallback
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.UUID
 
 @CapacitorPlugin(
     name = "MadaMediaStore",
@@ -67,18 +73,173 @@ import java.io.FileOutputStream
 )
 class MadaMediaStorePlugin : Plugin() {
 
+    private data class PendingTrashDelete(
+        val call: PluginCall,
+        val stagedFile: File,
+        val originalPath: String,
+        val contentUri: Uri,
+        val retryContentDeleteAfterGrant: Boolean
+    )
+
     companion object {
         private const val MIN_DURATION_MS = 100L // 0.1 seconds up to multi-hour files
+        const val REQUEST_CODE_TRASH_DELETE = 9402
+
+        @Volatile
+        private var pendingTrashDelete: PendingTrashDelete? = null
+
+        @Volatile
+        private var activeInstance: MadaMediaStorePlugin? = null
+
+        @JvmStatic
+        fun handleTrashDeleteActivityResult(resultCode: Int) {
+            val pending = pendingTrashDelete ?: return
+            pendingTrashDelete = null
+            val plugin = activeInstance ?: return
+
+            if (resultCode == Activity.RESULT_OK) {
+                if (pending.retryContentDeleteAfterGrant) {
+                    try {
+                        plugin.context.contentResolver.delete(pending.contentUri, null, null)
+                    } catch (_: Exception) {
+                        // Best-effort post-grant delete
+                    }
+                }
+                val parentPath = File(pending.originalPath).parent
+                val pathsToScan = if (!parentPath.isNullOrBlank()) {
+                    arrayOf(pending.originalPath, parentPath)
+                } else {
+                    arrayOf(pending.originalPath)
+                }
+                plugin.scanMediaPaths(pathsToScan)
+
+                val result = JSObject()
+                result.put("moved", true)
+                result.put("mode", "staged")
+                result.put("originalPath", pending.originalPath)
+                result.put("contentUri", pending.contentUri.toString())
+                result.put("trashPath", pending.stagedFile.absolutePath)
+                result.put("uri", Uri.fromFile(pending.stagedFile).toString())
+                pending.call.resolve(result)
+            } else {
+                // User cancelled system delete dialog -> remove staged copy so zero duplicate remains
+                try {
+                    if (pending.stagedFile.exists()) {
+                        pending.stagedFile.delete()
+                    }
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
+                pending.call.reject("User cancelled system delete confirmation", "USER_CANCELLED")
+            }
+        }
     }
+
+    private var volumeReceiver: BroadcastReceiver? = null
 
     override fun load() {
         super.load()
+        activeInstance = this
         bindAudioServiceCallbacks()
+        registerVolumeObserver()
     }
 
     override fun handleOnDestroy() {
         MadaAudioService.transportListener = null
+        unregisterVolumeObserver()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         super.handleOnDestroy()
+    }
+
+    private fun registerVolumeObserver() {
+        if (volumeReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
+                val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                if (streamType != -1 && streamType != AudioManager.STREAM_MUSIC) return
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val current = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+                val percent = Math.round((current * 100f) / max.toFloat())
+                bridge?.webView?.post {
+                    bridge?.webView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('mada:deviceVolumeChanged', { detail: { percent: $percent, level: $current, maxLevel: $max } }));",
+                        null
+                    )
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            volumeReceiver = receiver
+        } catch (_: Exception) {
+            volumeReceiver = null
+        }
+    }
+
+    private fun unregisterVolumeObserver() {
+        val receiver = volumeReceiver ?: return
+        volumeReceiver = null
+        try {
+            context.unregisterReceiver(receiver)
+        } catch (_: Exception) {
+            // Ignore already unregistered receiver
+        }
+    }
+
+    @PluginMethod
+    fun getDeviceVolume(call: PluginCall) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am == null) {
+            val fallback = JSObject()
+            fallback.put("level", 10)
+            fallback.put("maxLevel", 15)
+            fallback.put("percent", 67)
+            call.resolve(fallback)
+            return
+        }
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val current = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val percent = Math.round((current * 100f) / max.toFloat())
+        val result = JSObject()
+        result.put("level", current)
+        result.put("maxLevel", max)
+        result.put("percent", percent)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun setDeviceVolume(call: PluginCall) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am == null) {
+            call.reject("AudioManager unavailable")
+            return
+        }
+        val rawPercent = (call.getInt("percent") ?: call.getDouble("percent")?.toInt() ?: 50).coerceIn(0, 100)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetLevel = Math.round((rawPercent / 100f) * max.toFloat()).coerceIn(0, max)
+        try {
+            // flags = 0 keeps Android's default system volume popup hidden under MADA's vertical edge bar
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetLevel, 0)
+        } catch (_: Exception) {
+            // Ignore Do Not Disturb / policy restrictions
+        }
+        val updatedLevel = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val updatedPercent = Math.round((updatedLevel * 100f) / max.toFloat())
+        val result = JSObject()
+        result.put("level", updatedLevel)
+        result.put("maxLevel", max)
+        result.put("percent", updatedPercent)
+        call.resolve(result)
     }
 
     private fun bindAudioServiceCallbacks() {
@@ -346,6 +507,7 @@ class MadaMediaStorePlugin : Plugin() {
                 obj.put("sizeBytes", c.getLong(sizeCol))
                 obj.put("dateAdded", c.getLong(dateCol))
                 obj.put("uri", fileUri)
+                obj.put("contentUri", contentUri)
                 obj.put("mimeType", c.getString(mimeCol) ?: if (isVideo) "video/mp4" else "audio/mpeg")
                 obj.put("kind", kind)
 
@@ -527,18 +689,21 @@ class MadaMediaStorePlugin : Plugin() {
 
     @PluginMethod
     fun moveToTrash(call: PluginCall) {
-        val rawFilePath = call.getString("filePath")
-        val rawUri = call.getString("uri")
-        val rawId = call.getString("id") ?: "media"
-        val sourceFile = resolveSourceFile(rawFilePath, rawUri)
+        val rawFilePath = (call.getString("filePath") ?: "").trim()
+        val rawUri = (call.getString("uri") ?: "").trim()
+        val rawContentUri = (call.getString("contentUri") ?: "").trim()
+        val sourceFile = resolveSourceFile(rawFilePath.ifEmpty { null }, rawUri.ifEmpty { null })
+        val originalPath = sourceFile?.absolutePath ?: rawFilePath
+        val mediaContentUri = resolveMediaContentUri(rawContentUri, originalPath, rawUri)
 
-        if (sourceFile == null || !sourceFile.exists()) {
+        if ((sourceFile == null || !sourceFile.exists()) && mediaContentUri == null) {
             val fallback = JSObject()
             fallback.put("moved", false)
             fallback.put("mode", "metadata-hide")
-            fallback.put("originalPath", rawFilePath ?: "")
+            fallback.put("originalPath", originalPath)
+            fallback.put("contentUri", rawContentUri)
             fallback.put("trashPath", "")
-            fallback.put("uri", rawUri ?: "")
+            fallback.put("uri", rawUri)
             call.resolve(fallback)
             return
         }
@@ -557,52 +722,171 @@ class MadaMediaStorePlugin : Plugin() {
             // Best-effort .nomedia marker
         }
 
-        val safeId = rawId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val stagedName = "${safeId}_${System.currentTimeMillis()}_${sourceFile.name}"
-        val destFile = uniqueTargetFile(trashDir, stagedName)
-        val originalPath = sourceFile.absolutePath
+        val rawDisplayName = (call.getString("displayName") ?: "").trim()
+        val baseName = when {
+            rawDisplayName.isNotEmpty() -> rawDisplayName
+            sourceFile != null -> sourceFile.name
+            originalPath.isNotEmpty() -> File(originalPath).name
+            else -> "video_${System.currentTimeMillis()}.mp4"
+        }.replace(Regex("[\\\\/:*?\"<>|]+"), "_")
 
-        try {
-            val moved = sourceFile.renameTo(destFile) || copyAndDelete(sourceFile, destFile)
-            if (moved && destFile.exists()) {
-                // Remove old MediaStore entry so it disappears from system galleries immediately
-                try {
-                    val resolver = context.contentResolver
-                    val selection = "${MediaStore.MediaColumns.DATA} = ?"
-                    val args = arrayOf(originalPath)
-                    resolver.delete(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, selection, args)
-                    resolver.delete(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, selection, args)
-                } catch (_: Exception) {
-                    // Ignore MediaStore cleanup restrictions
-                }
-                scanMediaPaths(arrayOf(originalPath))
+        val stagedFile = uniqueTargetFile(trashDir, "${UUID.randomUUID()}_$baseName")
+        val expectedSize = sourceFile?.takeIf { it.exists() }?.length() ?: queryContentSize(mediaContentUri)
 
-                val result = JSObject()
-                result.put("moved", true)
-                result.put("mode", "staged")
-                result.put("originalPath", originalPath)
-                result.put("trashPath", destFile.absolutePath)
-                result.put("uri", Uri.fromFile(destFile).toString())
-                call.resolve(result)
-                return
+        // 1. Copy original video privately into mada_trash and verify exact byte size before touching public file
+        val copiedOk = try {
+            if (sourceFile != null && sourceFile.exists() && sourceFile.canRead()) {
+                copyFileStream(sourceFile, stagedFile)
+                true
+            } else if (mediaContentUri != null) {
+                copyContentUriToFile(mediaContentUri, stagedFile)
+            } else {
+                false
             }
         } catch (_: Exception) {
-            // Fall through to scoped-storage metadata-hide fallback
-            if (destFile.exists() && sourceFile.exists()) {
-                try {
-                    destFile.delete()
-                } catch (_: Exception) {
-                    // Ignore cleanup error
+            false
+        }
+
+        val verifiedCopy = copiedOk &&
+            stagedFile.exists() &&
+            stagedFile.length() > 0L &&
+            (expectedSize <= 0L || stagedFile.length() == expectedSize)
+
+        if (!verifiedCopy) {
+            try {
+                if (stagedFile.exists()) stagedFile.delete()
+            } catch (_: Exception) {
+                // Ignore cleanup errors
+            }
+            call.reject("Failed to copy and verify video in private Recycle Bin")
+            return
+        }
+
+        // 2. Immediately delete the original video from public device storage & MediaStore
+        var recoverableEx: RecoverableSecurityException? = null
+        try {
+            if (sourceFile != null && sourceFile.exists()) {
+                sourceFile.delete()
+            }
+        } catch (_: Exception) {
+            // Direct File.delete() may fail on Android 11+ Scoped Storage
+        }
+
+        if (mediaContentUri != null) {
+            try {
+                context.contentResolver.delete(mediaContentUri, null, null)
+            } catch (ex: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ex is RecoverableSecurityException) {
+                    recoverableEx = ex
                 }
+            } catch (_: Exception) {
+                // Fall through to existence verification
             }
         }
 
+        val stillExistsOnDisk = sourceFile != null && sourceFile.exists()
+        val stillInMediaStore = mediaContentUri != null && mediaUriExists(mediaContentUri)
+
+        if (!stillExistsOnDisk && !stillInMediaStore) {
+            val parentPath = if (originalPath.isNotEmpty()) File(originalPath).parent else null
+            val pathsToScan = if (!parentPath.isNullOrBlank()) {
+                arrayOf(originalPath, parentPath)
+            } else if (originalPath.isNotEmpty()) {
+                arrayOf(originalPath)
+            } else {
+                emptyArray()
+            }
+            scanMediaPaths(pathsToScan)
+
+            val result = JSObject()
+            result.put("moved", true)
+            result.put("mode", "staged")
+            result.put("originalPath", originalPath)
+            result.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
+            result.put("trashPath", stagedFile.absolutePath)
+            result.put("uri", Uri.fromFile(stagedFile).toString())
+            call.resolve(result)
+            return
+        }
+
+        // 3. Android 11+ (API 30+) Scoped Storage: request system delete confirmation via MediaStore.createDeleteRequest
+        val targetActivity = activity
+        if (mediaContentUri != null && targetActivity != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    val deleteIntent = MediaStore.createDeleteRequest(
+                        context.contentResolver,
+                        listOf(mediaContentUri)
+                    )
+                    pendingTrashDelete = PendingTrashDelete(
+                        call = call,
+                        stagedFile = stagedFile,
+                        originalPath = originalPath,
+                        contentUri = mediaContentUri,
+                        retryContentDeleteAfterGrant = false
+                    )
+                    targetActivity.runOnUiThread {
+                        try {
+                            targetActivity.startIntentSenderForResult(
+                                deleteIntent.intentSender,
+                                REQUEST_CODE_TRASH_DELETE,
+                                null,
+                                0,
+                                0,
+                                0
+                            )
+                        } catch (ex: Exception) {
+                            pendingTrashDelete = null
+                            if (stagedFile.exists()) stagedFile.delete()
+                            call.reject("Unable to launch Android delete dialog: ${ex.localizedMessage}", ex)
+                        }
+                    }
+                    return
+                } catch (_: Exception) {
+                    // Fall through to cleanup
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recoverableEx != null) {
+                val intentSender = recoverableEx.userAction.actionIntent.intentSender
+                pendingTrashDelete = PendingTrashDelete(
+                    call = call,
+                    stagedFile = stagedFile,
+                    originalPath = originalPath,
+                    contentUri = mediaContentUri,
+                    retryContentDeleteAfterGrant = true
+                )
+                targetActivity.runOnUiThread {
+                    try {
+                        targetActivity.startIntentSenderForResult(
+                            intentSender,
+                            REQUEST_CODE_TRASH_DELETE,
+                            null,
+                            0,
+                            0,
+                            0
+                        )
+                    } catch (ex: Exception) {
+                        pendingTrashDelete = null
+                        if (stagedFile.exists()) stagedFile.delete()
+                        call.reject("Unable to launch Android permission dialog: ${ex.localizedMessage}", ex)
+                    }
+                }
+                return
+            }
+        }
+
+        // Could not delete public file -> delete staged copy so no duplicate exists and report cleanly
+        try {
+            if (stagedFile.exists()) stagedFile.delete()
+        } catch (_: Exception) {
+            // Ignore cleanup errors
+        }
         val fallback = JSObject()
         fallback.put("moved", false)
         fallback.put("mode", "metadata-hide")
         fallback.put("originalPath", originalPath)
+        fallback.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
         fallback.put("trashPath", "")
-        fallback.put("uri", rawUri ?: Uri.fromFile(sourceFile).toString())
+        fallback.put("uri", rawUri)
         call.resolve(fallback)
     }
 
@@ -635,39 +919,116 @@ class MadaMediaStorePlugin : Plugin() {
             return
         }
 
+        val cleanDisplayName = if (originalPath.isNotEmpty()) {
+            File(originalPath).name
+        } else {
+            stagedFile.name.replace(Regex("^[0-9a-fA-F-]{36}_"), "")
+        }
+
         val desiredTarget = if (originalPath.isNotEmpty()) {
             File(originalPath)
         } else {
             val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            File(moviesDir, stagedFile.name)
+            File(moviesDir, cleanDisplayName)
         }
         val parentDir = desiredTarget.parentFile
             ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        if (!parentDir.exists()) {
-            parentDir.mkdirs()
-        }
 
-        val destFile = if (desiredTarget.exists()) {
-            uniqueTargetFile(parentDir, desiredTarget.name)
-        } else {
-            desiredTarget
-        }
-
+        // 1. Try direct filesystem restore to exact original path
         try {
-            val restored = stagedFile.renameTo(destFile) || copyAndDelete(stagedFile, destFile)
-            if (restored && destFile.exists()) {
+            if (!parentDir.exists()) {
+                parentDir.mkdirs()
+            }
+            val destFile = if (desiredTarget.exists()) {
+                uniqueTargetFile(parentDir, desiredTarget.name)
+            } else {
+                desiredTarget
+            }
+            copyFileStream(stagedFile, destFile)
+            if (destFile.exists() && destFile.length() > 0L) {
+                stagedFile.delete()
                 scanMediaPaths(arrayOf(destFile.absolutePath))
+                val restoredContentUri = resolveMediaContentUri("", destFile.absolutePath, "")
                 val result = JSObject()
                 result.put("restored", true)
                 result.put("filePath", destFile.absolutePath)
                 result.put("uri", Uri.fromFile(destFile).toString())
+                if (restoredContentUri != null) {
+                    result.put("contentUri", restoredContentUri.toString())
+                }
                 call.resolve(result)
-            } else {
-                call.reject("Unable to restore video file from trash")
+                return
             }
-        } catch (ex: Exception) {
-            call.reject("Failed to restore media from trash: ${ex.localizedMessage}", ex)
+        } catch (_: Exception) {
+            // Fall through to Android 10+ MediaStore Scoped Storage insertion
         }
+
+        // 2. Android 10+ (API 29+) Scoped Storage MediaStore insert fallback
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val relativePath = computeRelativeMediaPath(originalPath)
+                val mimeType = inferVideoMimeType(cleanDisplayName)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, cleanDisplayName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val insertedUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                if (insertedUri != null) {
+                    var writtenBytes = 0L
+                    resolver.openOutputStream(insertedUri)?.use { outStream ->
+                        FileInputStream(stagedFile).use { inStream ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = inStream.read(buffer)
+                                if (read <= 0) break
+                                outStream.write(buffer, 0, read)
+                                writtenBytes += read
+                            }
+                            outStream.flush()
+                        }
+                    }
+
+                    if (writtenBytes > 0L) {
+                        val readyValues = ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        resolver.update(insertedUri, readyValues, null, null)
+                        stagedFile.delete()
+
+                        val resolvedRestoredPath = resolveSourceFile(null, insertedUri.toString())?.absolutePath
+                            ?: originalPath
+                        if (resolvedRestoredPath.isNotEmpty()) {
+                            scanMediaPaths(arrayOf(resolvedRestoredPath))
+                        }
+
+                        val result = JSObject()
+                        result.put("restored", true)
+                        result.put("filePath", resolvedRestoredPath)
+                        result.put(
+                            "uri",
+                            if (resolvedRestoredPath.isNotEmpty() && File(resolvedRestoredPath).exists()) {
+                                Uri.fromFile(File(resolvedRestoredPath)).toString()
+                            } else {
+                                insertedUri.toString()
+                            }
+                        )
+                        result.put("contentUri", insertedUri.toString())
+                        call.resolve(result)
+                        return
+                    } else {
+                        resolver.delete(insertedUri, null, null)
+                    }
+                }
+            } catch (ex: Exception) {
+                call.reject("Failed to restore video via MediaStore: ${ex.localizedMessage}", ex)
+                return
+            }
+        }
+
+        call.reject("Unable to restore video file from Recycle Bin")
     }
 
     @PluginMethod
@@ -675,6 +1036,7 @@ class MadaMediaStorePlugin : Plugin() {
         val trashPath = (call.getString("trashPath") ?: "").trim()
         val originalPath = (call.getString("originalPath") ?: "").trim()
         val rawUri = (call.getString("uri") ?: "").trim()
+        val rawContentUri = (call.getString("contentUri") ?: "").trim()
 
         var deleted = false
 
@@ -688,12 +1050,15 @@ class MadaMediaStorePlugin : Plugin() {
         val originalFile = resolveSourceFile(originalPath.ifEmpty { null }, rawUri.ifEmpty { null })
         if (originalFile != null && (originalFile.exists() || originalPath.isNotEmpty())) {
             deleted = deleteSingleLocalFile(originalFile) || deleted
-        } else if (rawUri.startsWith("content://")) {
+        }
+
+        val targetContentUri = resolveMediaContentUri(rawContentUri, originalPath, rawUri)
+        if (targetContentUri != null) {
             try {
-                val rows = context.contentResolver.delete(Uri.parse(rawUri), null, null)
+                val rows = context.contentResolver.delete(targetContentUri, null, null)
                 if (rows > 0) deleted = true
             } catch (_: Exception) {
-                // Ignore content delete failures
+                // Ignore residual content delete failures
             }
         }
 
@@ -710,37 +1075,27 @@ class MadaMediaStorePlugin : Plugin() {
             return
         }
         targetActivity.runOnUiThread {
+            // Execute strictly ONE crisp 18ms pulse (no performHapticFeedback double-buzz)
             try {
-                bridge?.webView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            } catch (_: Exception) {
-                // Ignore WebView haptic restrictions
-            }
-            try {
-                if (ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.VIBRATE
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                        vm?.defaultVibrator?.vibrate(
-                            VibrationEffect.createOneShot(25L, VibrationEffect.DEFAULT_AMPLITUDE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    vm?.defaultVibrator?.vibrate(
+                        VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator?.vibrate(
+                            VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE)
                         )
                     } else {
                         @Suppress("DEPRECATION")
-                        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            vibrator?.vibrate(
-                                VibrationEffect.createOneShot(25L, VibrationEffect.DEFAULT_AMPLITUDE)
-                            )
-                        } else {
-                            @Suppress("DEPRECATION")
-                            vibrator?.vibrate(25L)
-                        }
+                        vibrator?.vibrate(18L)
                     }
                 }
             } catch (_: Exception) {
-                // Ignore device vibrator unavailability
+                // Ignore devices without a vibrator motor
             }
             call.resolve()
         }
@@ -1066,6 +1421,122 @@ class MadaMediaStorePlugin : Plugin() {
                 }
                 output.flush()
             }
+        }
+    }
+
+    private fun resolveMediaContentUri(
+        rawContentUri: String,
+        originalPath: String,
+        rawUri: String
+    ): Uri? {
+        if (rawContentUri.startsWith("content://")) {
+            return Uri.parse(rawContentUri)
+        }
+        if (rawUri.startsWith("content://")) {
+            return Uri.parse(rawUri)
+        }
+        if (originalPath.isBlank()) return null
+
+        val collections = arrayOf(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        )
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        val selection = "${MediaStore.MediaColumns.DATA} = ?"
+        val args = arrayOf(originalPath)
+
+        for (collection in collections) {
+            try {
+                context.contentResolver.query(collection, projection, selection, args, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val id = c.getLong(c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
+                        return ContentUris.withAppendedId(collection, id)
+                    }
+                }
+            } catch (_: Exception) {
+                // Try next collection
+            }
+        }
+        return null
+    }
+
+    private fun mediaUriExists(contentUri: Uri): Boolean {
+        return try {
+            context.contentResolver.query(
+                contentUri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                null,
+                null,
+                null
+            )?.use { cursor -> cursor.moveToFirst() } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun queryContentSize(contentUri: Uri?): Long {
+        if (contentUri == null) return 0L
+        return try {
+            context.contentResolver.query(
+                contentUri,
+                arrayOf(MediaStore.MediaColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
+                } else {
+                    0L
+                }
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun copyContentUriToFile(contentUri: Uri, dst: File): Boolean {
+        return try {
+            context.contentResolver.openInputStream(contentUri)?.use { input ->
+                FileOutputStream(dst).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return false
+            dst.exists() && dst.length() > 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeRelativeMediaPath(originalPath: String): String {
+        val prefixes = arrayOf("/storage/emulated/0/", "/sdcard/")
+        for (prefix in prefixes) {
+            if (originalPath.startsWith(prefix)) {
+                val rel = originalPath.removePrefix(prefix)
+                val lastSlash = rel.lastIndexOf('/')
+                if (lastSlash > 0) {
+                    return rel.substring(0, lastSlash + 1)
+                }
+            }
+        }
+        return "${Environment.DIRECTORY_MOVIES}/MADA/"
+    }
+
+    private fun inferVideoMimeType(fileName: String): String {
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".avi") -> "video/x-msvideo"
+            lower.endsWith(".3gp") -> "video/3gpp"
+            else -> "video/mp4"
         }
     }
 

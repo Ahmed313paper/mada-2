@@ -134,12 +134,24 @@ jobs:
               return stmt + "\n" + code
 
           if is_kotlin:
+              src = ensure_import(src, "import android.content.Intent")
               src = ensure_import(src, "import android.graphics.Bitmap")
               src = ensure_import(src, "import android.graphics.Color")
               src = ensure_import(src, "import android.os.Bundle")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback")
               src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin")
+
+              activity_result_kt = (
+                  "\n    @Deprecated(\"Deprecated in Java\")\n"
+                  "    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"
+                  "            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode)\n"
+                  "            return\n"
+                  "        }\n"
+                  "        super.onActivityResult(requestCode, resultCode, data)\n"
+                  "    }\n"
+              )
 
               poster_override_kt = (
                   "\n        bridge?.let { capBridge ->\n"
@@ -179,7 +191,8 @@ jobs:
                           "        super.onCreate(savedInstanceState)"
                           + back_callback_kt
                           + "\n    }\n"
-                          "}"
+                          + activity_result_kt
+                          + "}"
                       )
                       if re.search(r"class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{", src):
                           src = re.sub(
@@ -190,7 +203,8 @@ jobs:
                                   "        registerPlugin(MadaMediaStorePlugin::class.java)\n"
                                   "        super.onCreate(savedInstanceState)"
                                   + back_callback_kt
-                                  + "\n    }"
+                                  + "\n    }\n"
+                                  + activity_result_kt
                               ),
                               src,
                               count=1,
@@ -208,13 +222,29 @@ jobs:
                       "super.onCreate(savedInstanceState)" + back_callback_kt,
                       1,
                   )
+              if "REQUEST_CODE_TRASH_DELETE" not in src:
+                  last_brace = src.rfind("}")
+                  if last_brace != -1:
+                      src = src[:last_brace] + activity_result_kt + src[last_brace:]
           else:
+              src = ensure_import(src, "import android.content.Intent;")
               src = ensure_import(src, "import android.graphics.Bitmap;")
               src = ensure_import(src, "import android.graphics.Color;")
               src = ensure_import(src, "import android.os.Bundle;")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback;")
               src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient;")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin;")
+
+              activity_result_java = (
+                  "\n    @Override\n"
+                  "    protected void onActivityResult(int requestCode, int resultCode, Intent data) {\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"
+                  "            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode);\n"
+                  "            return;\n"
+                  "        }\n"
+                  "        super.onActivityResult(requestCode, resultCode, data);\n"
+                  "    }\n"
+              )
 
               poster_override_java = (
                   "\n        if (getBridge() != null && getBridge().getWebView() != null) {\n"
@@ -259,7 +289,8 @@ jobs:
                               + "        registerPlugin(MadaMediaStorePlugin.class);\n"
                               + "        super.onCreate(savedInstanceState);"
                               + back_callback_java
-                              + "\n    }"
+                              + "\n    }\n"
+                              + activity_result_java
                           ),
                           src,
                           count=1,
@@ -270,6 +301,10 @@ jobs:
                       "super.onCreate(savedInstanceState);" + back_callback_java,
                       1,
                   )
+              if "REQUEST_CODE_TRASH_DELETE" not in src:
+                  last_brace = src.rfind("}")
+                  if last_brace != -1:
+                      src = src[:last_brace] + activity_result_java + src[last_brace:]
 
           with open(target_path, "w", encoding="utf-8") as fh:
               fh.write(src)

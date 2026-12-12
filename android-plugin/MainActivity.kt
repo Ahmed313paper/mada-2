@@ -1,5 +1,6 @@
 package com.mirva.mada
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
@@ -33,5 +34,14 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {
+            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 }
