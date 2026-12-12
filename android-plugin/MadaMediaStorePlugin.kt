@@ -71,7 +71,7 @@ class MadaMediaStorePlugin : Plugin() {
         }
     }
 
-    private fun hasRequiredPermissions(): Boolean {
+    override fun hasRequiredPermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getPermissionState("mediaImagesAndVideo") == PermissionState.GRANTED ||
                 (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED &&
