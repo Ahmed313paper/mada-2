@@ -67,6 +67,7 @@ import {
 import {
   ASPECT_CYCLE_ORDER,
   AUDIO_FADE_DURATION_SEC,
+  GESTURE_LONG_PRESS_CANCEL_PX,
   HUD_AUTO_HIDE_MS,
   PLAYBACK_SPEED_PILLS,
   SLEEP_TIMER_OPTIONS,
@@ -74,7 +75,10 @@ import {
   createVideoBookmark,
   cycleAspectMode,
   getResetPlaybackValues,
+  isTouchInSystemEdgeDeadZone,
   removeVideoBookmark,
+  resolveGestureAxisLock,
+  resolveOppositeEdgeForTouchHalf,
   resolveSmartPreviousAction,
   sortVideoBookmarks,
   stepPrecisionSync,
@@ -84,7 +88,11 @@ import {
   clearNativeMusicMediaSession,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
+  triggerNativeHaptic,
 } from '../native/mediaScanner';
+
+const BLACK_POSTER_DATA_URI =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
 
 export interface ActivePlaylistQueue {
   playlistName: string;
@@ -303,7 +311,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isFirstFrameReady, setIsFirstFrameReady] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialState?.positionSec || 0);
+  const [scrubPreviewTime, setScrubPreviewTime] = useState<number | null>(null);
   const [duration, setDuration] = useState(
     initialState?.durationSec || (item ? Math.max(1, item.durationMs / 1000) : 0)
   );
@@ -379,7 +389,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     label: string;
     subLabel?: string;
     valuePct?: number;
+    displayValue?: number;
     zone?: 'left' | 'center' | 'right';
+    edge?: 'left' | 'right';
   } | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
@@ -403,6 +415,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     lastX: number;
     lastY: number;
     zone: 'left' | 'center' | 'right';
+    touchHalf: 'left' | 'right';
     mode: 'idle' | 'volume' | 'brightness' | 'seek' | 'pan' | 'boost';
     startVolume: number;
     startBrightness: number;
@@ -419,7 +432,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       label: string;
       subLabel?: string;
       valuePct?: number;
+      displayValue?: number;
       zone?: 'left' | 'center' | 'right';
+      edge?: 'left' | 'right';
     },
     durationMs = 900
   ) => {
@@ -630,6 +645,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => {
     if (!item) return;
+    setIsFirstFrameReady(false);
+    setScrubPreviewTime(null);
     setHasError(false);
     setNoticeBanner(null);
     setVideoDimensions(null);
@@ -670,6 +687,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [
     item?.id,
+    item?.uri,
     initialState?.positionSec,
     initialState?.playbackRate,
     initialState?.subtitlesEnabled,
@@ -1298,17 +1316,39 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     onMinimizeToMiniPlayer(item, pos, playbackRate);
   };
 
-  // Multi-zone gesture handlers on video stage
-  const getStageZone = (clientX: number): 'left' | 'center' | 'right' => {
+  const readSafeAreaTopPx = (): number => {
+    try {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue('--mada-sat');
+      const parsed = parseFloat(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  // Multi-zone gesture handlers on physical LTR video stage
+  const getStageZone = (clientX: number): { zone: 'left' | 'center' | 'right'; touchHalf: 'left' | 'right' } => {
     const rect = stageRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return 'center';
+    if (!rect || rect.width <= 0) return { zone: 'center', touchHalf: 'right' };
     const rel = (clientX - rect.left) / rect.width;
-    if (rel < 0.33) return 'left';
-    if (rel > 0.67) return 'right';
-    return 'center';
+    const touchHalf: 'left' | 'right' = rel >= 0.5 ? 'right' : 'left';
+    if (rel < 0.33) return { zone: 'left', touchHalf };
+    if (rel > 0.67) return { zone: 'right', touchHalf };
+    return { zone: 'center', touchHalf };
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Top & bottom system edge dead-zone so Android notification shade & system gestures pass through
+    if (
+      isTouchInSystemEdgeDeadZone(
+        e.clientY,
+        typeof window !== 'undefined' ? window.innerHeight : 0,
+        readSafeAreaTopPx()
+      )
+    ) {
+      return;
+    }
+
     if (isLocked) {
       setShowUnlockButton(true);
       if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current);
@@ -1323,6 +1363,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (activePointersRef.current.size === 2) {
       if (gestureRef.current?.longPressTimer) {
         window.clearTimeout(gestureRef.current.longPressTimer);
+        gestureRef.current.longPressTimer = null;
       }
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -1330,13 +1371,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       return;
     }
 
-    const zone = getStageZone(e.clientX);
+    const { zone, touchHalf } = getStageZone(e.clientX);
     const longPressTimer = window.setTimeout(() => {
       if (gestureRef.current && gestureRef.current.mode === 'idle') {
         gestureRef.current.mode = 'boost';
+        gestureRef.current.longPressTimer = null;
+        void triggerNativeHaptic();
         setIsBoosted(true);
+        setControlsVisible(false);
+        onChangePopover('none');
+        onChangeDrawerSubModal?.('none');
       }
-    }, 360);
+    }, 350);
 
     gestureRef.current = {
       pointerId: e.pointerId,
@@ -1345,8 +1391,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       lastX: e.clientX,
       lastY: e.clientY,
       zone,
+      touchHalf,
       mode: 'idle',
-      startVolume: volumePct,
+      startVolume: Math.min(100, volumePct),
       startBrightness: brightnessPct,
       startTimeSec: videoRef.current?.currentTime ?? currentTime,
       startPan: { ...panOffset },
@@ -1386,19 +1433,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const dist = Math.hypot(dx, dy);
 
     if (g.mode === 'idle') {
-      if (dist < 14) return;
-      if (g.longPressTimer !== null) {
+      // Cancel long-press 2x immediately if pointer moves > 10px
+      if (dist > GESTURE_LONG_PRESS_CANCEL_PX && g.longPressTimer !== null) {
         window.clearTimeout(g.longPressTimer);
         g.longPressTimer = null;
       }
 
+      // Deterministic axis lock at 12px displacement
+      const lockedAxis = resolveGestureAxisLock(dx, dy);
+      if (!lockedAxis) return;
+
       if (zoomScale > 1.03) {
         g.mode = 'pan';
-      } else if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+      } else if (lockedAxis === 'horizontal') {
         g.mode = 'seek';
       } else {
-        const isRightHalf = g.zone === 'right' || (g.zone === 'center' && dx >= 0);
-        if (isRightHalf || gestureSettings.leftDragLowersVolume) {
+        if (g.touchHalf === 'right' || gestureSettings.leftDragLowersVolume) {
           g.mode = 'volume';
         } else {
           g.mode = 'brightness';
@@ -1416,13 +1466,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         y: Math.max(-240, Math.min(240, g.startPan.y + dy)),
       });
     } else if (g.mode === 'volume') {
-      const deltaPct = Math.round((-dy / (stageH * 0.65)) * 200);
-      const nextVol = Math.max(0, Math.min(200, g.startVolume + deltaPct));
+      const deltaPct = Math.round((-dy / (stageH * 0.65)) * 100);
+      const nextVol = Math.max(0, Math.min(100, g.startVolume + deltaPct));
       setVolumePct(nextVol);
       showTransientHud({
         type: 'volume',
-        label: `${t.player.volumeLabel}: ${nextVol}%`,
-        valuePct: nextVol / 2,
+        label: `${nextVol}`,
+        displayValue: nextVol,
+        valuePct: nextVol,
+        edge: resolveOppositeEdgeForTouchHalf(g.touchHalf),
       });
     } else if (g.mode === 'brightness') {
       const deltaPct = Math.round((-dy / (stageH * 0.65)) * 90);
@@ -1430,19 +1482,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setBrightnessPct(nextBright);
       showTransientHud({
         type: 'brightness',
-        label: `${t.player.brightnessLabel}: ${nextBright}%`,
+        label: `${nextBright}`,
+        displayValue: nextBright,
         valuePct: nextBright,
+        edge: resolveOppositeEdgeForTouchHalf(g.touchHalf),
       });
     } else if (g.mode === 'seek') {
       const maxDur = Math.max(1, duration);
       const deltaSec = Math.round((dx / stageW) * Math.min(120, Math.max(20, maxDur)));
       const targetSec = Math.max(0, Math.min(maxDur, g.startTimeSec + deltaSec));
       g.pendingSeekSec = targetSec;
+      setScrubPreviewTime(targetSec);
       const sign = deltaSec >= 0 ? '+' : '-';
       showTransientHud({
         type: 'seek',
         label: formatTimestampSec(targetSec),
-        subLabel: `${sign}${formatTimestampSec(Math.abs(deltaSec))}`,
+        subLabel: `[${sign}${formatTimestampSec(Math.abs(deltaSec))}]`,
       });
     }
 
@@ -1475,12 +1530,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       return;
     }
 
-    if (g.mode === 'seek' && g.pendingSeekSec !== null) {
-      if (videoRef.current) {
-        videoRef.current.currentTime = g.pendingSeekSec;
+    if (g.mode === 'seek') {
+      const target = g.pendingSeekSec;
+      setScrubPreviewTime(null);
+      if (target !== null) {
+        if (videoRef.current) {
+          videoRef.current.currentTime = target;
+        }
+        setCurrentTime(target);
+        persistSnapshot(target);
       }
-      setCurrentTime(g.pendingSeekSec);
-      persistSnapshot(g.pendingSeekSec);
       gestureRef.current = null;
       return;
     }
@@ -1550,11 +1609,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       ? ChevronRight
       : ChevronLeft;
 
+  const displayedTimeSec = scrubPreviewTime !== null ? scrubPreviewTime : currentTime;
   const progressPct = Math.min(
     100,
-    Math.max(0, (currentTime / Math.max(1, duration)) * 100)
+    Math.max(0, (displayedTimeSec / Math.max(1, duration)) * 100)
   );
-  const hudVisible = !isLocked && controlsVisible;
+  const hudVisible = !isLocked && controlsVisible && !isBoosted;
+  const isScrubbingWithHiddenHud = !isLocked && !hudVisible && scrubPreviewTime !== null;
 
   return (
     <div
@@ -1574,9 +1635,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         className="hidden"
       />
 
-      {/* 1. FULL-BLEED EDGE-TO-EDGE VIDEO & GESTURE STAGE (100vw x 100vh) */}
+      {/* 1. FULL-BLEED EDGE-TO-EDGE VIDEO & GESTURE STAGE (Physical LTR Coordinate Space) */}
       <div
         ref={stageRef}
+        dir="ltr"
         data-testid="video-gesture-stage"
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
@@ -1619,9 +1681,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <video
               ref={videoRef}
               src={item.uri}
+              poster={BLACK_POSTER_DATA_URI}
               playsInline
-              preload="metadata"
+              preload="auto"
               onLoadedMetadata={handleLoadedMetadata}
+              onLoadedData={() => setIsFirstFrameReady(true)}
+              onPlaying={() => setIsFirstFrameReady(true)}
               onTimeUpdate={() => {
                 if (videoRef.current) {
                   setCurrentTime(videoRef.current.currentTime);
@@ -1646,11 +1711,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onSelectPlaylistIndex(playlistQueue.index + 1);
                 }
               }}
-              onError={() => setHasError(true)}
+              onError={() => {
+                setIsFirstFrameReady(true);
+                setHasError(true);
+              }}
               style={{
                 transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${effectiveZoom})`,
               }}
-              className={`w-full h-full ${aspectObjectClass} transition-transform duration-75`}
+              className={`w-full h-full ${aspectObjectClass} bg-black transition-[opacity,transform] duration-75 ${
+                isFirstFrameReady ? 'opacity-100' : 'opacity-0'
+              }`}
             />
           </div>
         )}
@@ -1659,7 +1729,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         {noticeBanner && (
           <div
             data-testid="player-notice-toast"
-            className="pointer-events-none absolute top-16 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/85 backdrop-blur-md border border-[#10B981]/50 text-xs font-semibold text-white shadow-xl whitespace-nowrap max-w-[90vw] truncate"
+            dir={language === 'ar' ? 'rtl' : 'ltr'}
+            className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/85 backdrop-blur-md border border-[#10B981]/50 text-xs font-semibold text-white shadow-xl whitespace-nowrap max-w-[90vw] truncate"
           >
             {noticeBanner}
           </div>
@@ -1680,36 +1751,77 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         )}
 
-        {/* Gesture HUD (Volume / Brightness / Seek / Zoom / Double-Tap Ripple) */}
-        {hudOverlay && (
+        {/* Gesture HUD: MX-Style Opposite-Edge Volume/Brightness Pill, LTR Double-Tap Arc Ripple, Seek & Zoom */}
+        {hudOverlay && (hudOverlay.type === 'volume' || hudOverlay.type === 'brightness') && (
           <div
-            data-testid="player-gesture-hud"
-            className={`pointer-events-none absolute z-20 flex flex-col items-center justify-center ${
-              hudOverlay.zone === 'left'
-                ? 'start-8 top-1/2 -translate-y-1/2'
-                : hudOverlay.zone === 'right'
-                  ? 'end-8 top-1/2 -translate-y-1/2'
-                  : 'top-1/2 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 -translate-y-1/2'
+            data-testid={`player-side-bar-${hudOverlay.type}`}
+            data-edge={hudOverlay.edge || 'left'}
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 mada-badge-enter ${
+              hudOverlay.edge === 'right' ? 'right-5' : 'left-5'
             }`}
           >
-            <div className="px-4 py-3 rounded-2xl bg-black/80 backdrop-blur-md border border-white/15 text-center space-y-2 min-w-[132px] shadow-2xl">
-              <div className="flex items-center justify-center gap-2 text-sm font-bold text-white">
-                {hudOverlay.type === 'volume' && <Volume2 className="w-4 h-4 text-[#10B981]" />}
-                {hudOverlay.type === 'brightness' && <Sun className="w-4 h-4 text-amber-400" />}
-                <span className="font-mono-num">{hudOverlay.label}</span>
+            <div className="w-11 h-44 rounded-full bg-black/65 backdrop-blur-md border border-white/15 py-3 px-2 flex flex-col items-center justify-between gap-2 shadow-2xl">
+              <span className="tabular-nums font-mono-num text-[11px] font-bold text-white leading-none">
+                {Math.round(hudOverlay.displayValue ?? hudOverlay.valuePct ?? 0)}
+              </span>
+              <div className="w-1.5 flex-1 rounded-full bg-white/20 overflow-hidden flex flex-col justify-end">
+                <div
+                  className="w-full rounded-full bg-[#10B981] transition-[height] duration-75"
+                  style={{
+                    height: `${Math.min(100, Math.max(0, hudOverlay.valuePct ?? 0))}%`,
+                  }}
+                />
               </div>
-              {hudOverlay.subLabel && (
-                <p className="text-xs font-mono-num text-[#10B981] font-semibold">
-                  {hudOverlay.subLabel}
-                </p>
+              {hudOverlay.type === 'volume' ? (
+                <Volume2 className="w-4 h-4 text-[#10B981] shrink-0" />
+              ) : (
+                <Sun className="w-4 h-4 text-amber-400 shrink-0" />
               )}
-              {typeof hudOverlay.valuePct === 'number' && (
-                <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className="h-full bg-[#10B981] transition-[width] duration-75"
-                    style={{ width: `${Math.min(100, Math.max(0, hudOverlay.valuePct))}%` }}
-                  />
-                </div>
+            </div>
+          </div>
+        )}
+
+        {hudOverlay && hudOverlay.type === 'ripple' && (
+          <div
+            data-testid="player-gesture-hud"
+            data-zone={hudOverlay.zone || 'center'}
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 mada-badge-enter ${
+              hudOverlay.zone === 'left'
+                ? 'left-6'
+                : hudOverlay.zone === 'right'
+                  ? 'right-6'
+                  : 'left-1/2 -translate-x-1/2'
+            }`}
+          >
+            <div
+              className={`px-5 py-3.5 bg-[#10B981]/20 backdrop-blur-md border border-[#10B981]/45 shadow-[0_0_28px_rgba(16,185,129,0.35)] flex items-center justify-center ${
+                hudOverlay.zone === 'left'
+                  ? 'rounded-r-full rounded-l-2xl'
+                  : hudOverlay.zone === 'right'
+                    ? 'rounded-l-full rounded-r-2xl'
+                    : 'rounded-full'
+              }`}
+            >
+              <span className="font-mono-num tabular-nums text-sm font-bold text-white tracking-tight">
+                {hudOverlay.label}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {hudOverlay && (hudOverlay.type === 'seek' || hudOverlay.type === 'zoom') && (
+          <div
+            data-testid="player-gesture-hud"
+            className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 mada-badge-enter"
+          >
+            <div className="px-4 py-2.5 rounded-2xl bg-black/75 backdrop-blur-md border border-white/15 text-center shadow-2xl flex items-center gap-2">
+              <span className="font-mono-num tabular-nums text-sm font-bold text-white">
+                {hudOverlay.label}
+              </span>
+              {hudOverlay.subLabel && (
+                <span className="font-mono-num tabular-nums text-xs font-semibold text-[#10B981]">
+                  {hudOverlay.subLabel}
+                </span>
               )}
             </div>
           </div>
@@ -1748,7 +1860,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onPointerCancel={() => setIsHudInteracting(false)}
         onTouchStart={() => setIsHudInteracting(true)}
         onTouchEnd={() => setIsHudInteracting(false)}
-        className={`absolute top-0 inset-x-0 z-20 bg-gradient-to-b from-black/80 via-black/30 to-transparent pb-6 transition-opacity duration-300 ${
+        className={`absolute top-0 inset-x-0 z-20 bg-gradient-to-b from-black/80 via-black/30 to-transparent pb-6 transition-opacity duration-150 ${
           hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -3296,6 +3408,36 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
       )}
 
+      {/* Temporary MX-Style Bottom Scrub Progress Bar when horizontal scrubbing with hidden HUD */}
+      {isScrubbingWithHiddenHud && (
+        <div
+          data-testid="player-live-scrub-bar"
+          dir="ltr"
+          className="pointer-events-none absolute bottom-0 inset-x-0 z-20 px-4 pb-5 pt-6 bg-gradient-to-t from-black/80 via-black/30 to-transparent mada-badge-enter"
+        >
+          <div className="flex items-center gap-3">
+            <span className="tabular-nums text-xs text-white/95 w-12 text-start font-mono-num font-semibold">
+              {formatTimestampSec(displayedTimeSec)}
+            </span>
+            <div className="relative flex-1 h-5 flex items-center">
+              <div className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
+                <div
+                  className="h-full bg-[#10B981] rounded-full"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <div
+                className="absolute w-3.5 h-3.5 rounded-full bg-[#10B981] shadow-[0_0_10px_rgba(16,185,129,0.9)] -translate-x-1/2"
+                style={{ left: `${progressPct}%` }}
+              />
+            </div>
+            <span className="tabular-nums text-xs text-white/90 w-12 text-end font-mono-num">
+              {formatTimestampSec(duration)}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* 4. ERGONOMIC BOTTOM CONTROL DECK (SCRUBBER + 3-ZONE CORNER ANCHORS) */}
       <div
         data-testid="player-bottom-hud"
@@ -3306,14 +3448,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onPointerCancel={() => setIsHudInteracting(false)}
         onTouchStart={() => setIsHudInteracting(true)}
         onTouchEnd={() => setIsHudInteracting(false)}
-        className={`absolute bottom-0 inset-x-0 z-20 px-4 pb-4 pt-6 flex flex-col gap-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent transition-opacity duration-300 ${
+        className={`absolute bottom-0 inset-x-0 z-20 px-4 pb-4 pt-6 flex flex-col gap-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent transition-opacity duration-150 ${
           hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Row 1 — Sleek Scrubber Timeline */}
         <div className="flex items-center gap-3">
           <span className="tabular-nums text-xs text-white/90 w-12 text-start font-mono-num">
-            {formatTimestampSec(currentTime)}
+            {formatTimestampSec(displayedTimeSec)}
           </span>
           <div className="relative flex-1 h-5 flex items-center group cursor-pointer">
             <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-white/25 overflow-hidden transition-[height] duration-150">
@@ -3332,7 +3474,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               min={0}
               max={Math.max(1, duration)}
               step={0.1}
-              value={Math.min(currentTime, Math.max(1, duration))}
+              value={Math.min(displayedTimeSec, Math.max(1, duration))}
               onPointerDown={() => setIsHudInteracting(true)}
               onPointerUp={() => setIsHudInteracting(false)}
               onPointerCancel={() => setIsHudInteracting(false)}

@@ -134,12 +134,28 @@ jobs:
               return stmt + "\n" + code
 
           if is_kotlin:
+              src = ensure_import(src, "import android.graphics.Bitmap")
+              src = ensure_import(src, "import android.graphics.Color")
               src = ensure_import(src, "import android.os.Bundle")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback")
+              src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin")
 
+              poster_override_kt = (
+                  "\n        bridge?.let { capBridge ->\n"
+                  "            capBridge.webView?.webChromeClient = object : BridgeWebChromeClient(capBridge) {\n"
+                  "                override fun getDefaultVideoPoster(): Bitmap {\n"
+                  "                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {\n"
+                  "                        eraseColor(Color.BLACK)\n"
+                  "                    }\n"
+                  "                }\n"
+                  "            }\n"
+                  "        }"
+              )
+
               back_callback_kt = (
-                  "\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n"
+                  poster_override_kt
+                  + "\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n"
                   "            override fun handleOnBackPressed() {\n"
                   "                bridge?.webView?.post {\n"
                   '                    bridge?.webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent(\'mada:nativeBack\'));", null)\n'
@@ -193,12 +209,29 @@ jobs:
                       1,
                   )
           else:
+              src = ensure_import(src, "import android.graphics.Bitmap;")
+              src = ensure_import(src, "import android.graphics.Color;")
               src = ensure_import(src, "import android.os.Bundle;")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback;")
+              src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient;")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin;")
 
+              poster_override_java = (
+                  "\n        if (getBridge() != null && getBridge().getWebView() != null) {\n"
+                  "            getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {\n"
+                  "                @Override\n"
+                  "                public Bitmap getDefaultVideoPoster() {\n"
+                  "                    Bitmap bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);\n"
+                  "                    bmp.eraseColor(Color.BLACK);\n"
+                  "                    return bmp;\n"
+                  "                }\n"
+                  "            });\n"
+                  "        }"
+              )
+
               back_callback_java = (
-                  "\n        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {\n"
+                  poster_override_java
+                  + "\n        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {\n"
                   "            @Override\n"
                   "            public void handleOnBackPressed() {\n"
                   "                if (getBridge() != null && getBridge().getWebView() != null) {\n"
@@ -265,6 +298,7 @@ jobs:
               ("android.permission.FOREGROUND_SERVICE", None),
               ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None),
               ("android.permission.POST_NOTIFICATIONS", None),
+              ("android.permission.VIBRATE", None),
           ]
 
           name_attr = f"{{{ANDROID_NS}}}name"

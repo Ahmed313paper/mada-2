@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  GESTURE_AXIS_LOCK_PX,
+  GESTURE_LONG_PRESS_CANCEL_PX,
   HUD_AUTO_HIDE_MS,
   PLAYBACK_SPEED_PILLS,
   SLEEP_TIMER_OPTIONS,
   createVideoBookmark,
   cycleAspectMode,
   getResetPlaybackValues,
+  isTouchInSystemEdgeDeadZone,
   removeVideoBookmark,
+  resolveGestureAxisLock,
+  resolveOppositeEdgeForTouchHalf,
   resolveSmartPreviousAction,
   sortVideoBookmarks,
   stepPrecisionSync,
@@ -80,4 +85,29 @@ test('SLEEP_TIMER_OPTIONS includes 45m, bookmark helpers sort/remove, and reset 
   assert.equal(reset.aspectMode, 'fit');
   assert.equal(reset.subtitleOffsetSec, 0);
   assert.equal(reset.audioDelaySec, 0);
+});
+
+test('isTouchInSystemEdgeDeadZone guards top 44px / safeAreaTop+24 and bottom 28px', () => {
+  assert.equal(isTouchInSystemEdgeDeadZone(30, 800, 0), true);
+  assert.equal(isTouchInSystemEdgeDeadZone(44, 800, 0), true);
+  assert.equal(isTouchInSystemEdgeDeadZone(45, 800, 0), false);
+  // Notch safe-area top of 36px -> 36 + 24 = 60px top guard
+  assert.equal(isTouchInSystemEdgeDeadZone(58, 800, 36), true);
+  assert.equal(isTouchInSystemEdgeDeadZone(61, 800, 36), false);
+  // Bottom 28px guard
+  assert.equal(isTouchInSystemEdgeDeadZone(772, 800, 0), true);
+  assert.equal(isTouchInSystemEdgeDeadZone(771, 800, 0), false);
+});
+
+test('resolveGestureAxisLock locks cleanly at 12px and opposite-edge placement clears finger', () => {
+  assert.equal(GESTURE_LONG_PRESS_CANCEL_PX, 10);
+  assert.equal(GESTURE_AXIS_LOCK_PX, 12);
+  assert.equal(resolveGestureAxisLock(8, 6), null); // 10px < 12px
+  assert.equal(resolveGestureAxisLock(13, 4), 'horizontal');
+  assert.equal(resolveGestureAxisLock(-14, 10), 'horizontal');
+  assert.equal(resolveGestureAxisLock(5, -13), 'vertical');
+  assert.equal(resolveGestureAxisLock(9, 9), 'vertical'); // hypot ~12.7 >= 12, |dy| >= |dx|
+
+  assert.equal(resolveOppositeEdgeForTouchHalf('right'), 'left');
+  assert.equal(resolveOppositeEdgeForTouchHalf('left'), 'right');
 });

@@ -1,13 +1,27 @@
 package com.mirva.mada
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.BridgeWebChromeClient
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(MadaMediaStorePlugin::class.java)
         super.onCreate(savedInstanceState)
+
+        // Replace Android WebView's default gray play-triangle video poster with a 1x1 pure OLED black bitmap
+        bridge?.let { capBridge ->
+            capBridge.webView?.webChromeClient = object : BridgeWebChromeClient(capBridge) {
+                override fun getDefaultVideoPoster(): Bitmap {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(Color.BLACK)
+                    }
+                }
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

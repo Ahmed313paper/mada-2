@@ -86,6 +86,7 @@ export interface MadaMediaStorePluginInterface {
   requestNotificationPermission?(): Promise<{ granted: boolean }>;
   updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
   clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
+  triggerHaptic?(): Promise<void>;
   exitApp?(): Promise<void>;
   addListener?(
     eventName: 'musicMediaAction',
@@ -373,6 +374,25 @@ export async function clearNativeMusicMediaSession(): Promise<void> {
     await MadaMediaStore.clearMusicMediaSession();
   } catch {
     // Ignore native session clear errors
+  }
+}
+
+export async function triggerNativeHaptic(): Promise<void> {
+  if (isNativeAndroidOrIOS() && typeof MadaMediaStore.triggerHaptic === 'function') {
+    try {
+      await MadaMediaStore.triggerHaptic();
+      return;
+    } catch {
+      // Fall through to web navigator.vibrate fallback
+    }
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(25);
+    }
+  } catch {
+    // Ignore unsupported web vibration API
   }
 }
 

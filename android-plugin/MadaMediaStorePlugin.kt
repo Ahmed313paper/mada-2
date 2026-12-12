@@ -2,6 +2,7 @@ package com.mirva.mada
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -15,8 +16,12 @@ import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.util.Size
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -695,6 +700,50 @@ class MadaMediaStorePlugin : Plugin() {
         val result = JSObject()
         result.put("deleted", deleted)
         call.resolve(result)
+    }
+
+    @PluginMethod
+    fun triggerHaptic(call: PluginCall) {
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.resolve()
+            return
+        }
+        targetActivity.runOnUiThread {
+            try {
+                bridge?.webView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            } catch (_: Exception) {
+                // Ignore WebView haptic restrictions
+            }
+            try {
+                if (ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.VIBRATE
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator?.vibrate(
+                            VibrationEffect.createOneShot(25L, VibrationEffect.DEFAULT_AMPLITUDE)
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vibrator?.vibrate(
+                                VibrationEffect.createOneShot(25L, VibrationEffect.DEFAULT_AMPLITUDE)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vibrator?.vibrate(25L)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore device vibrator unavailability
+            }
+            call.resolve()
+        }
     }
 
     @PluginMethod
