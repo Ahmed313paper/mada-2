@@ -1,0 +1,8 @@
+{
+  "name": "Remix مَدى — MADA",
+  "description": "مَدى (MADA) — مشغل الوسائط واستوديو الصوت المتكامل ضمن منظومة ميرفا (MIRVA)",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,367 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { MediaItem, MediaKind } from '../types/media';
+import {
+  extractFolderFromRelativePath,
+  filterValidMediaDuration,
+  MIN_MEDIA_DURATION_MS,
+} from '../utils/mediaLogic';
+import {
+  saveMediaFilesToStore,
+  SaveMediaEntry,
+} from '../utils/persistentMediaStore';
+
+export interface NativeMediaRecord {
+  id: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  folderName: string;
+  folderPath: string;
+  filePath?: string;
+  durationMs: number;
+  sizeBytes: number;
+  dateAdded: number;
+  uri: string;
+  mimeType: string;
+  kind?: MediaKind;
+}
+
+export interface MadaMediaStorePluginInterface {
+  scanAllMedia(): Promise<{
+    items: NativeMediaRecord[];
+    totalCount: number;
+    scannedAt: number;
+  }>;
+  deleteMedia?(options: { uris: string[] }): Promise<{ deletedCount: number }>;
+  deleteMediaFile?(options: { filePath?: string; uri?: string }): Promise<{
+    deleted: boolean;
+    filePath: string;
+  }>;
+  renameMediaFile?(options: {
+    filePath?: string;
+    uri?: string;
+    newTitle: string;
+  }): Promise<{
+    success: boolean;
+    filePath: string;
+    uri: string;
+    title: string;
+  }>;
+  moveMediaFile?(options: {
+    filePath?: string;
+    uri?: string;
+    targetFolderPath: string;
+  }): Promise<{
+    success: boolean;
+    filePath: string;
+    uri: string;
+    folderPath: string;
+    folderName: string;
+  }>;
+  copyMediaFile?(options: {
+    filePath?: string;
+    uri?: string;
+    targetFolderPath: string;
+  }): Promise<{
+    success: boolean;
+    filePath: string;
+    uri: string;
+    folderPath: string;
+    folderName: string;
+  }>;
+}
+
+const MadaMediaStore = registerPlugin<MadaMediaStorePluginInterface>('MadaMediaStore');
+
+export interface ScanResult {
+  items: MediaItem[];
+  source: 'capacitor-mediastore' | 'web-local';
+  scannedAt: number;
+}
+
+export function isNativeAndroidOrIOS(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+function inferMediaKind(mimeType: string, titleOrPath: string): MediaKind {
+  if (mimeType.startsWith('audio/')) return 'audio';
+  if (mimeType.startsWith('video/')) return 'video';
+  const lower = titleOrPath.toLowerCase();
+  if (/\.(mp3|wav|flac|aac|ogg|m4a|opus|wma)$/.test(lower)) return 'audio';
+  return 'video';
+}
+
+export async function scanDeviceMedia(): Promise<ScanResult> {
+  if (isNativeAndroidOrIOS()) {
+    const response = await MadaMediaStore.scanAllMedia();
+    const mapped: MediaItem[] = (response.items || []).map((rec) => {
+      const kind: MediaKind = rec.kind || inferMediaKind(rec.mimeType || '', rec.uri || rec.title);
+      return {
+        id: String(rec.id),
+        title: rec.title || 'Untitled',
+        artist: rec.artist || 'Unknown',
+        album: rec.album || rec.folderName || 'Media',
+        folderName: rec.folderName || 'Media',
+        folderPath: rec.folderPath || '/Storage',
+        filePath: rec.filePath,
+        durationMs: Number(rec.durationMs) || 0,
+        sizeBytes: Number(rec.sizeBytes) || 0,
+        dateAdded: Number(rec.dateAdded) || Math.floor(Date.now() / 1000),
+        uri: Capacitor.convertFileSrc(rec.uri),
+        mimeType: rec.mimeType || (kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
+        kind,
+      };
+    });
+    return {
+      items: filterValidMediaDuration(mapped),
+      source: 'capacitor-mediastore',
+      scannedAt: response.scannedAt || Date.now(),
+    };
+  }
+
+  return {
+    items: [],
+    source: 'web-local',
+    scannedAt: Date.now(),
+  };
+}
+
+export async function deleteNativeMediaFiles(
+  targets: Array<{ filePath?: string; uri: string }>
+): Promise<number> {
+  if (!isNativeAndroidOrIOS() || targets.length === 0) {
+    return 0;
+  }
+  if (typeof MadaMediaStore.deleteMediaFile === 'function') {
+    let deletedCount = 0;
+    for (const target of targets) {
+      if (!target.filePath && target.uri.startsWith('blob:')) continue;
+      try {
+        const res = await MadaMediaStore.deleteMediaFile({
+          filePath: target.filePath,
+          uri: target.uri,
+        });
+        if (res.deleted) deletedCount++;
+      } catch {
+        // Ignore individual file permission failures
+      }
+    }
+    return deletedCount;
+  }
+  if (typeof MadaMediaStore.deleteMedia === 'function') {
+    try {
+      const res = await MadaMediaStore.deleteMedia({
+        uris: targets.map((t) => t.filePath || t.uri),
+      });
+      return res.deletedCount || 0;
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+export async function deleteNativeMediaUris(uris: string[]): Promise<number> {
+  return deleteNativeMediaFiles(uris.map((uri) => ({ uri })));
+}
+
+export async function renameNativeMediaFile(
+  target: { filePath?: string; uri: string },
+  newTitle: string
+): Promise<void> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.renameMediaFile !== 'function') {
+    return;
+  }
+  if (!target.filePath && target.uri.startsWith('blob:')) return;
+  try {
+    await MadaMediaStore.renameMediaFile({
+      filePath: target.filePath,
+      uri: target.uri,
+      newTitle,
+    });
+  } catch {
+    // Graceful fallback when storage denies rename
+  }
+}
+
+export async function moveNativeMediaFiles(
+  targets: Array<{ filePath?: string; uri: string }>,
+  targetFolderPath: string
+): Promise<void> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.moveMediaFile !== 'function') {
+    return;
+  }
+  for (const target of targets) {
+    if (!target.filePath && target.uri.startsWith('blob:')) continue;
+    try {
+      await MadaMediaStore.moveMediaFile({
+        filePath: target.filePath,
+        uri: target.uri,
+        targetFolderPath,
+      });
+    } catch {
+      // Ignore failures cleanly
+    }
+  }
+}
+
+export async function copyNativeMediaFiles(
+  targets: Array<{ filePath?: string; uri: string }>,
+  targetFolderPath: string
+): Promise<void> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.copyMediaFile !== 'function') {
+    return;
+  }
+  for (const target of targets) {
+    if (!target.filePath && target.uri.startsWith('blob:')) continue;
+    try {
+      await MadaMediaStore.copyMediaFile({
+        filePath: target.filePath,
+        uri: target.uri,
+        targetFolderPath,
+      });
+    } catch {
+      // Ignore failures cleanly
+    }
+  }
+}
+
+function probeMediaDurationMs(objectUrl: string, kind: MediaKind): Promise<number> {
+  return new Promise((resolve) => {
+    const el = document.createElement(kind === 'video' ? 'video' : 'audio');
+    el.preload = 'metadata';
+
+    const cleanup = () => {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      el.src = '';
+    };
+
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve(1000); // fallback when codec metadata probe isn't supported in headless mode
+    }, 1500);
+
+    el.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const sec = Number.isFinite(el.duration) ? el.duration : 1;
+      cleanup();
+      resolve(Math.round(sec * 1000));
+    };
+
+    el.onerror = () => {
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(1000);
+    };
+
+    el.src = objectUrl;
+  });
+}
+
+export async function importLocalMediaFiles(
+  fileList: FileList | File[],
+  overrideFolderName?: string
+): Promise<MediaItem[]> {
+  const files = Array.from(fileList);
+  const mediaFiles = files.filter((file) => {
+    const mime = file.type || '';
+    if (mime.startsWith('video/') || mime.startsWith('audio/')) return true;
+    return /\.(mp4|mkv|webm|mov|avi|m4v|mp3|wav|flac|aac|ogg|m4a|opus)$/i.test(file.name);
+  });
+
+  const imported: MediaItem[] = [];
+  const entriesToPersist: SaveMediaEntry[] = [];
+
+  for (let i = 0; i < mediaFiles.length; i++) {
+    const file = mediaFiles[i];
+    const mimeType = file.type || (/\.(mp3|wav|flac|aac|ogg|m4a|opus)$/i.test(file.name) ? 'audio/mpeg' : 'video/mp4');
+    const kind = inferMediaKind(mimeType, file.name);
+    const objectUrl = URL.createObjectURL(file);
+    const durationMs = await probeMediaDurationMs(objectUrl, kind);
+
+    if (durationMs < MIN_MEDIA_DURATION_MS) {
+      URL.revokeObjectURL(objectUrl);
+      continue;
+    }
+
+    const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const { folderName, folderPath } = relPath
+      ? extractFolderFromRelativePath(relPath, overrideFolderName || 'Imported Media')
+      : {
+          folderName: overrideFolderName || (kind === 'video' ? 'Imported Videos' : 'Imported Music'),
+          folderPath: `/${overrideFolderName || (kind === 'video' ? 'Imported Videos' : 'Imported Music')}`,
+        };
+
+    const title = file.name.replace(/\.[^/.]+$/, '');
+    const item: MediaItem = {
+      id: `local-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      artist: 'Local Device',
+      album: folderName,
+      folderName,
+      folderPath,
+      durationMs,
+      sizeBytes: file.size,
+      dateAdded: Math.floor((file.lastModified || Date.now()) / 1000),
+      uri: objectUrl,
+      mimeType,
+      kind,
+      posterGradient: 'from-emerald-950 via-zinc-900 to-zinc-950',
+    };
+    imported.push(item);
+    entriesToPersist.push({ item, blob: file });
+  }
+
+  if (entriesToPersist.length > 0) {
+    await saveMediaFilesToStore(entriesToPersist);
+  }
+
+  return imported;
+}
+
+interface FSADirectoryHandle {
+  name: string;
+  values(): AsyncIterable<FSAFileSystemHandle>;
+}
+
+interface FSAFileSystemHandle {
+  kind: 'file' | 'directory';
+  name: string;
+  getFile?: () => Promise<File>;
+}
+
+export async function pickFolderWithFileSystemAccess(): Promise<{
+  supported: boolean;
+  items: MediaItem[];
+  cancelled?: boolean;
+}> {
+  const picker = (window as unknown as { showDirectoryPicker?: () => Promise<FSADirectoryHandle> })
+    .showDirectoryPicker;
+
+  if (typeof picker !== 'function') {
+    return { supported: false, items: [] };
+  }
+
+  try {
+    const dirHandle = await picker();
+    const collectedFiles: File[] = [];
+
+    for await (const entry of dirHandle.values()) {
+      if (entry.kind === 'file' && entry.getFile) {
+        const file = await entry.getFile();
+        collectedFiles.push(file);
+      }
+    }
+
+    const items = await importLocalMediaFiles(collectedFiles, dirHandle.name);
+    return { supported: true, items };
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return { supported: true, items: [], cancelled: isAbort };
+  }
+}

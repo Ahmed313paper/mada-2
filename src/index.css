@@ -1,0 +1,105 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root,
+html[data-theme="oled"] {
+  --mada-bg: #000000;
+  --mada-surface: #09090b;
+  --mada-surface-elevated: #121216;
+  --mada-header-bg: rgba(0, 0, 0, 0.88);
+  --mada-border: rgba(255, 255, 255, 0.09);
+  --mada-text: #f8fafc;
+  --mada-muted: #94a3b8;
+  --mada-accent: #059669;
+  --mada-accent-bright: #10b981;
+}
+
+html[data-theme="dark"] {
+  --mada-bg: #09090b;
+  --mada-surface: #121216;
+  --mada-surface-elevated: #1a1a21;
+  --mada-header-bg: rgba(9, 9, 11, 0.88);
+  --mada-border: rgba(255, 255, 255, 0.1);
+  --mada-text: #f8fafc;
+  --mada-muted: #94a3b8;
+  --mada-accent: #059669;
+  --mada-accent-bright: #10b981;
+}
+
+html[data-theme="light"] {
+  --mada-bg: #f8fafc;
+  --mada-surface: #ffffff;
+  --mada-surface-elevated: #f1f5f9;
+  --mada-header-bg: rgba(248, 250, 252, 0.9);
+  --mada-border: rgba(15, 23, 42, 0.1);
+  --mada-text: #0f172a;
+  --mada-muted: #475569;
+  --mada-accent: #059669;
+  --mada-accent-bright: #10b981;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: var(--mada-bg);
+  color: var(--mada-text);
+  font-family: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior-y: contain;
+}
+
+input,
+textarea {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mada-card {
+  background-color: var(--mada-surface);
+  border: 1px solid var(--mada-border);
+}
+
+.mada-elevated {
+  background-color: var(--mada-surface-elevated);
+  border: 1px solid var(--mada-border);
+}
+
+.mada-header {
+  background-color: var(--mada-header-bg);
+  border-bottom: 1px solid var(--mada-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.mada-nav {
+  background-color: var(--mada-header-bg);
+  border-top: 1px solid var(--mada-border);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

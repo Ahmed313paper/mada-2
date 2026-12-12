@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "short_name": "MADA",
+  "name": "مَدى — MADA",
+  "description": "مَدى (MADA) — مشغل الوسائط واستوديو الصوت المتكامل ضمن منظومة ميرفا (MIRVA)",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#059669",
+  "background_color": "#09090B",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

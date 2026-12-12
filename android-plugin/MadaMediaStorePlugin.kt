@@ -1,0 +1,448 @@
+package com.mirva.mada
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.ContextCompat
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.PermissionState
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+@CapacitorPlugin(
+    name = "MadaMediaStore",
+    permissions = [
+        Permission(
+            alias = "mediaImagesAndVideo",
+            strings = [
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ]
+        ),
+        Permission(
+            alias = "legacyStorage",
+            strings = [
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ]
+        )
+    ]
+)
+class MadaMediaStorePlugin : Plugin() {
+
+    companion object {
+        private const val MIN_DURATION_MS = 100L // 0.1 seconds up to multi-hour files
+    }
+
+    @PluginMethod
+    fun scanAllMedia(call: PluginCall) {
+        if (!hasRequiredPermissions()) {
+            val alias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                "mediaImagesAndVideo"
+            } else {
+                "legacyStorage"
+            }
+            requestPermissionForAlias(alias, call, "mediaPermissionsCallback")
+            return
+        }
+        executeScan(call)
+    }
+
+    @PermissionCallback
+    private fun mediaPermissionsCallback(call: PluginCall) {
+        if (hasRequiredPermissions()) {
+            executeScan(call)
+        } else {
+            call.reject("Media storage permission denied by user")
+        }
+    }
+
+    private fun hasRequiredPermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getPermissionState("mediaImagesAndVideo") == PermissionState.GRANTED ||
+                (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        } else {
+            getPermissionState("legacyStorage") == PermissionState.GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun executeScan(call: PluginCall) {
+        try {
+            val items = JSArray()
+            queryMediaCollection(
+                uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                kind = "video",
+                outArray = items
+            )
+            queryMediaCollection(
+                uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                kind = "audio",
+                outArray = items
+            )
+
+            val result = JSObject()
+            result.put("items", items)
+            result.put("totalCount", items.length())
+            result.put("scannedAt", System.currentTimeMillis())
+            call.resolve(result)
+        } catch (ex: Exception) {
+            call.reject("Failed to scan MediaStore: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    private fun queryMediaCollection(uri: Uri, kind: String, outArray: JSArray) {
+        val resolver = context.contentResolver
+        val isVideo = kind == "video"
+
+        val projection = mutableListOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.TITLE,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DURATION,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+
+        if (isVideo) {
+            projection.add(MediaStore.Video.VideoColumns.BUCKET_DISPLAY_NAME)
+        } else {
+            projection.add(MediaStore.Audio.AudioColumns.ARTIST)
+            projection.add(MediaStore.Audio.AudioColumns.ALBUM)
+        }
+
+        val selection = "${MediaStore.MediaColumns.DURATION} >= ?"
+        val selectionArgs = arrayOf(MIN_DURATION_MS.toString())
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+
+        val cursor: Cursor? = resolver.query(
+            uri,
+            projection.toTypedArray(),
+            selection,
+            selectionArgs,
+            sortOrder
+        )
+
+        cursor?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val titleCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.TITLE)
+            val displayCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val durationCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
+            val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val dateCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val dataCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+            val mimeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+
+            val bucketCol = if (isVideo) c.getColumnIndex(MediaStore.Video.VideoColumns.BUCKET_DISPLAY_NAME) else -1
+            val artistCol = if (!isVideo) c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST) else -1
+            val albumCol = if (!isVideo) c.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM) else -1
+
+            while (c.moveToNext()) {
+                val mediaId = c.getLong(idCol)
+                val durationMs = c.getLong(durationCol)
+                if (durationMs < MIN_DURATION_MS) continue
+
+                val filePath = c.getString(dataCol) ?: ""
+                val parentFile = if (filePath.isNotEmpty()) File(filePath).parentFile else null
+                val folderPath = parentFile?.absolutePath ?: "/Storage"
+                val bucketName = if (bucketCol >= 0) c.getString(bucketCol) else null
+                val folderName = bucketName ?: parentFile?.name ?: "Media"
+
+                val rawTitle = c.getString(titleCol)
+                val displayName = c.getString(displayCol) ?: "Untitled"
+                val title = if (!rawTitle.isNullOrBlank()) rawTitle else displayName.substringBeforeLast('.')
+
+                val artist = if (artistCol >= 0) (c.getString(artistCol) ?: "Unknown Artist") else "Unknown"
+                val album = if (albumCol >= 0) (c.getString(albumCol) ?: folderName) else folderName
+
+                val contentUri = ContentUris.withAppendedId(uri, mediaId).toString()
+                val fileUri = if (filePath.isNotEmpty()) Uri.fromFile(File(filePath)).toString() else contentUri
+
+                val obj = JSObject()
+                obj.put("id", "$kind-$mediaId")
+                obj.put("title", title)
+                obj.put("artist", artist)
+                obj.put("album", album)
+                obj.put("folderName", folderName)
+                obj.put("folderPath", folderPath)
+                obj.put("filePath", filePath)
+                obj.put("durationMs", durationMs)
+                obj.put("sizeBytes", c.getLong(sizeCol))
+                obj.put("dateAdded", c.getLong(dateCol))
+                obj.put("uri", fileUri)
+                obj.put("mimeType", c.getString(mimeCol) ?: if (isVideo) "video/mp4" else "audio/mpeg")
+                obj.put("kind", kind)
+                outArray.put(obj)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun deleteMediaFile(call: PluginCall) {
+        val targetFile = resolveSourceFile(call.getString("filePath"), call.getString("uri"))
+        if (targetFile == null) {
+            call.reject("Missing or invalid filePath/uri")
+            return
+        }
+
+        val deleted = deleteSingleLocalFile(targetFile)
+        val result = JSObject()
+        result.put("deleted", deleted)
+        result.put("filePath", targetFile.absolutePath)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun deleteMedia(call: PluginCall) {
+        val uris = call.getArray("uris")
+        var deletedCount = 0
+        if (uris != null) {
+            for (i in 0 until uris.length()) {
+                val raw = uris.optString(i, "")
+                val file = resolveSourceFile(null, raw)
+                if (file != null && deleteSingleLocalFile(file)) {
+                    deletedCount++
+                }
+            }
+        }
+        val result = JSObject()
+        result.put("deletedCount", deletedCount)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun renameMediaFile(call: PluginCall) {
+        val sourceFile = resolveSourceFile(call.getString("filePath"), call.getString("uri"))
+        if (sourceFile == null || !sourceFile.exists()) {
+            call.reject("Source media file not found")
+            return
+        }
+
+        val rawNewName = (call.getString("newTitle") ?: call.getString("newName") ?: "").trim()
+        val sanitized = rawNewName.replace(Regex("[\\\\/:*?\"<>|]+"), " ").replace(Regex("\\s+"), " ").trim()
+        if (sanitized.isEmpty()) {
+            call.reject("Invalid new file name")
+            return
+        }
+
+        val sourceExt = sourceFile.extension
+        val targetName = if (sourceExt.isNotEmpty() && !sanitized.endsWith(".$sourceExt", ignoreCase = true)) {
+            "$sanitized.$sourceExt"
+        } else {
+            sanitized
+        }
+
+        val parentDir = sourceFile.parentFile
+        if (parentDir == null) {
+            call.reject("Cannot determine parent folder")
+            return
+        }
+
+        val destFile = uniqueTargetFile(parentDir, targetName)
+        try {
+            val renamed = sourceFile.renameTo(destFile) || copyAndDelete(sourceFile, destFile)
+            if (!renamed) {
+                call.reject("Unable to rename file on storage")
+                return
+            }
+
+            scanMediaPaths(arrayOf(sourceFile.absolutePath, destFile.absolutePath))
+
+            val result = JSObject()
+            result.put("success", true)
+            result.put("filePath", destFile.absolutePath)
+            result.put("uri", Uri.fromFile(destFile).toString())
+            result.put("title", destFile.nameWithoutExtension)
+            call.resolve(result)
+        } catch (ex: Exception) {
+            call.reject("Failed to rename media file: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    @PluginMethod
+    fun moveMediaFile(call: PluginCall) {
+        val sourceFile = resolveSourceFile(call.getString("filePath"), call.getString("uri"))
+        if (sourceFile == null || !sourceFile.exists()) {
+            call.reject("Source media file not found")
+            return
+        }
+
+        val targetDir = resolveTargetDirectory(
+            call.getString("targetFolderPath") ?: call.getString("targetDir"),
+            sourceFile
+        )
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            call.reject("Unable to create target directory: ${targetDir.absolutePath}")
+            return
+        }
+
+        val destFile = uniqueTargetFile(targetDir, sourceFile.name)
+        try {
+            val moved = sourceFile.renameTo(destFile) || copyAndDelete(sourceFile, destFile)
+            if (!moved) {
+                call.reject("Unable to move media file")
+                return
+            }
+
+            scanMediaPaths(arrayOf(sourceFile.absolutePath, destFile.absolutePath))
+
+            val result = JSObject()
+            result.put("success", true)
+            result.put("filePath", destFile.absolutePath)
+            result.put("uri", Uri.fromFile(destFile).toString())
+            result.put("folderPath", targetDir.absolutePath)
+            result.put("folderName", targetDir.name)
+            call.resolve(result)
+        } catch (ex: Exception) {
+            call.reject("Failed to move media file: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    @PluginMethod
+    fun copyMediaFile(call: PluginCall) {
+        val sourceFile = resolveSourceFile(call.getString("filePath"), call.getString("uri"))
+        if (sourceFile == null || !sourceFile.exists()) {
+            call.reject("Source media file not found")
+            return
+        }
+
+        val targetDir = resolveTargetDirectory(
+            call.getString("targetFolderPath") ?: call.getString("targetDir"),
+            sourceFile
+        )
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            call.reject("Unable to create target directory: ${targetDir.absolutePath}")
+            return
+        }
+
+        val destFile = uniqueTargetFile(targetDir, sourceFile.name)
+        try {
+            copyFileStream(sourceFile, destFile)
+            scanMediaPaths(arrayOf(destFile.absolutePath))
+
+            val result = JSObject()
+            result.put("success", true)
+            result.put("filePath", destFile.absolutePath)
+            result.put("uri", Uri.fromFile(destFile).toString())
+            result.put("folderPath", targetDir.absolutePath)
+            result.put("folderName", targetDir.name)
+            call.resolve(result)
+        } catch (ex: Exception) {
+            call.reject("Failed to copy media file: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    private fun deleteSingleLocalFile(file: File): Boolean {
+        var deleted = false
+        if (file.exists()) {
+            deleted = file.delete()
+        }
+        if (!deleted) {
+            val resolver = context.contentResolver
+            val selection = "${MediaStore.MediaColumns.DATA} = ?"
+            val args = arrayOf(file.absolutePath)
+            val videoRows = resolver.delete(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, selection, args)
+            val audioRows = resolver.delete(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, selection, args)
+            deleted = (videoRows + audioRows) > 0
+        }
+        scanMediaPaths(arrayOf(file.absolutePath))
+        return deleted
+    }
+
+    private fun resolveSourceFile(filePathParam: String?, uriParam: String?): File? {
+        if (!filePathParam.isNullOrBlank()) {
+            return File(filePathParam)
+        }
+        if (uriParam.isNullOrBlank()) return null
+
+        val cleanUri = uriParam.trim()
+        if (cleanUri.startsWith("file://")) {
+            val decoded = Uri.parse(cleanUri).path
+            if (!decoded.isNullOrBlank()) return File(decoded)
+        }
+        if (cleanUri.startsWith("/")) {
+            return File(cleanUri)
+        }
+        if (cleanUri.startsWith("content://")) {
+            val parsed = Uri.parse(cleanUri)
+            val projection = arrayOf(MediaStore.MediaColumns.DATA)
+            context.contentResolver.query(parsed, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    if (idx >= 0) {
+                        val path = cursor.getString(idx)
+                        if (!path.isNullOrBlank()) return File(path)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveTargetDirectory(rawTargetPath: String?, sourceFile: File): File {
+        val trimmed = (rawTargetPath ?: "").trim()
+        if (trimmed.startsWith("/storage/") || trimmed.startsWith("/sdcard/") || trimmed.startsWith("/data/")) {
+            return File(trimmed)
+        }
+        val baseRoot = sourceFile.parentFile?.parentFile
+            ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        val cleanRelative = trimmed.trimStart('/').ifEmpty { "MADA" }
+        return File(baseRoot, cleanRelative)
+    }
+
+    private fun uniqueTargetFile(dir: File, desiredName: String): File {
+        var candidate = File(dir, desiredName)
+        if (!candidate.exists()) return candidate
+
+        val base = candidate.nameWithoutExtension
+        val ext = candidate.extension
+        var counter = 2
+        while (candidate.exists()) {
+            val numbered = if (ext.isNotEmpty()) "$base ($counter).$ext" else "$base ($counter)"
+            candidate = File(dir, numbered)
+            counter++
+        }
+        return candidate
+    }
+
+    private fun copyAndDelete(src: File, dst: File): Boolean {
+        copyFileStream(src, dst)
+        return src.delete()
+    }
+
+    private fun copyFileStream(src: File, dst: File) {
+        FileInputStream(src).use { input ->
+            FileOutputStream(dst).use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val bytesRead = input.read(buffer)
+                    if (bytesRead <= 0) break
+                    output.write(buffer, 0, bytesRead)
+                }
+                output.flush()
+            }
+        }
+    }
+
+    private fun scanMediaPaths(paths: Array<String>) {
+        if (paths.isEmpty()) return
+        MediaScannerConnection.scanFile(context, paths, null, null)
+    }
+}
