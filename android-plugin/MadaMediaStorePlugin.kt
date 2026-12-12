@@ -26,6 +26,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Size
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
@@ -84,12 +85,27 @@ class MadaMediaStorePlugin : Plugin() {
     companion object {
         private const val MIN_DURATION_MS = 100L // 0.1 seconds up to multi-hour files
         const val REQUEST_CODE_TRASH_DELETE = 9402
+        const val REQUEST_CODE_ALL_FILES_ACCESS = 9403
 
         @Volatile
         private var pendingTrashDelete: PendingTrashDelete? = null
 
         @Volatile
+        private var pendingAllFilesCall: PluginCall? = null
+
+        @Volatile
         private var activeInstance: MadaMediaStorePlugin? = null
+
+        @JvmStatic
+        fun handleAllFilesAccessActivityResult() {
+            val pending = pendingAllFilesCall ?: return
+            pendingAllFilesCall = null
+            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                Environment.isExternalStorageManager()
+            val result = JSObject()
+            result.put("granted", granted)
+            pending.resolve(result)
+        }
 
         @JvmStatic
         fun handleTrashDeleteActivityResult(resultCode: Int) {
@@ -146,6 +162,7 @@ class MadaMediaStorePlugin : Plugin() {
 
     override fun handleOnDestroy() {
         MadaAudioService.transportListener = null
+        MadaAudioService.stateListener = null
         unregisterVolumeObserver()
         if (activeInstance === this) {
             activeInstance = null
@@ -251,6 +268,220 @@ class MadaMediaStorePlugin : Plugin() {
             }
             notifyListeners("musicMediaAction", data)
         }
+        MadaAudioService.stateListener = { isPlaying, currentTimeSec, durationSec, trackId, ended ->
+            val detail = JSObject()
+            detail.put("isPlaying", isPlaying)
+            detail.put("currentTime", currentTimeSec)
+            detail.put("duration", durationSec)
+            detail.put("trackId", trackId)
+            detail.put("ended", ended)
+            val payloadJson = detail.toString()
+            bridge?.webView?.post {
+                bridge?.webView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('mada:nativeAudioState', { detail: $payloadJson }));",
+                    null
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun hasAllFilesAccess(call: PluginCall) {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+        val result = JSObject()
+        result.put("granted", granted)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun requestAllFilesAccess(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()) {
+            val result = JSObject()
+            result.put("granted", true)
+            call.resolve(result)
+            return
+        }
+
+        val targetActivity = activity
+        if (targetActivity == null) {
+            val result = JSObject()
+            result.put("granted", false)
+            call.resolve(result)
+            return
+        }
+
+        pendingAllFilesCall = call
+        targetActivity.runOnUiThread {
+            try {
+                val appIntent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                )
+                targetActivity.startActivityForResult(appIntent, REQUEST_CODE_ALL_FILES_ACCESS)
+            } catch (_: Exception) {
+                try {
+                    val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    targetActivity.startActivityForResult(fallbackIntent, REQUEST_CODE_ALL_FILES_ACCESS)
+                } catch (_: Exception) {
+                    pendingAllFilesCall = null
+                    val result = JSObject()
+                    result.put("granted", Environment.isExternalStorageManager())
+                    call.resolve(result)
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun nativeAudioLoadAndPlay(call: PluginCall) {
+        bindAudioServiceCallbacks()
+
+        val trackId = call.getString("trackId") ?: ""
+        val path = call.getString("path") ?: ""
+        val contentUri = call.getString("contentUri") ?: ""
+        val rawUri = call.getString("uri") ?: ""
+        val title = call.getString("title") ?: "MADA"
+        val artist = call.getString("artist") ?: "MIRVA"
+        val album = call.getString("album") ?: "MADA"
+        val artworkUri = call.getString("artworkUri") ?: call.getString("artworkPath") ?: ""
+        val startTimeSec = (call.getDouble("startTime") ?: 0.0).coerceAtLeast(0.0)
+        val durationSec = (call.getDouble("duration") ?: 0.0).coerceAtLeast(0.0)
+        val playbackRate = (call.getDouble("playbackRate") ?: 1.0).toFloat().coerceIn(0.25f, 3.0f)
+        val hasNext = call.getBoolean("hasNext") ?: true
+        val hasPrev = call.getBoolean("hasPrev") ?: true
+
+        val intent = Intent(context, MadaAudioService::class.java).apply {
+            action = MadaAudioService.ACTION_LOAD_AND_PLAY
+            putExtra(MadaAudioService.EXTRA_TRACK_ID, trackId)
+            putExtra(MadaAudioService.EXTRA_PATH, path)
+            putExtra(MadaAudioService.EXTRA_CONTENT_URI, contentUri)
+            putExtra(MadaAudioService.EXTRA_URI, rawUri)
+            putExtra(MadaAudioService.EXTRA_TITLE, title)
+            putExtra(MadaAudioService.EXTRA_ARTIST, artist)
+            putExtra(MadaAudioService.EXTRA_ALBUM, album)
+            putExtra(MadaAudioService.EXTRA_ARTWORK_PATH, artworkUri)
+            putExtra(MadaAudioService.EXTRA_START_TIME_MS, Math.round(startTimeSec * 1000.0))
+            putExtra(MadaAudioService.EXTRA_DURATION_MS, Math.round(durationSec * 1000.0))
+            putExtra(MadaAudioService.EXTRA_SPEED, playbackRate)
+            putExtra(MadaAudioService.EXTRA_HAS_NEXT, hasNext)
+            putExtra(MadaAudioService.EXTRA_HAS_PREV, hasPrev)
+        }
+
+        try {
+            ContextCompat.startForegroundService(context, intent)
+            val res = JSObject()
+            res.put("started", true)
+            call.resolve(res)
+        } catch (ex: Exception) {
+            try {
+                context.startService(intent)
+                val res = JSObject()
+                res.put("started", true)
+                call.resolve(res)
+            } catch (_: Exception) {
+                val res = JSObject()
+                res.put("started", false)
+                res.put("error", ex.localizedMessage ?: "Failed to start native audio playback")
+                call.resolve(res)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun nativeAudioPause(call: PluginCall) {
+        if (MadaAudioService.isServiceRunning) {
+            try {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_PAUSE
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
+                // Ignore service errors
+            }
+        }
+        val res = JSObject()
+        res.put("paused", true)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun nativeAudioResume(call: PluginCall) {
+        bindAudioServiceCallbacks()
+        if (MadaAudioService.isServiceRunning) {
+            try {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_RESUME
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
+                // Ignore service errors
+            }
+        }
+        val res = JSObject()
+        res.put("resumed", true)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun nativeAudioSeek(call: PluginCall) {
+        val timeSec = (call.getDouble("time") ?: 0.0).coerceAtLeast(0.0)
+        if (MadaAudioService.isServiceRunning) {
+            try {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_SEEK
+                    putExtra(MadaAudioService.EXTRA_SEEK_TIME_MS, Math.round(timeSec * 1000.0))
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
+                // Ignore service errors
+            }
+        }
+        val res = JSObject()
+        res.put("time", timeSec)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun nativeAudioSetRate(call: PluginCall) {
+        val rate = (call.getDouble("rate") ?: 1.0).toFloat().coerceIn(0.25f, 3.0f)
+        if (MadaAudioService.isServiceRunning) {
+            try {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_SET_RATE
+                    putExtra(MadaAudioService.EXTRA_SPEED, rate)
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
+                // Ignore service errors
+            }
+        }
+        val res = JSObject()
+        res.put("rate", rate.toDouble())
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun nativeAudioStop(call: PluginCall) {
+        try {
+            if (MadaAudioService.isServiceRunning) {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_STOP
+                }
+                context.startService(intent)
+            } else {
+                context.stopService(Intent(context, MadaAudioService::class.java))
+            }
+        } catch (_: Exception) {
+            try {
+                context.stopService(Intent(context, MadaAudioService::class.java))
+            } catch (_: Exception) {
+                // Ignore service stop errors
+            }
+        }
+        val res = JSObject()
+        res.put("stopped", true)
+        call.resolve(res)
     }
 
     @PluginMethod
@@ -733,6 +964,87 @@ class MadaMediaStorePlugin : Plugin() {
         val stagedFile = uniqueTargetFile(trashDir, "${UUID.randomUUID()}_$baseName")
         val expectedSize = sourceFile?.takeIf { it.exists() }?.length() ?: queryContentSize(mediaContentUri)
 
+        // FAST PATH (Zero-Popup Atomic Move): When MANAGE_EXTERNAL_STORAGE is granted (or API < 30),
+        // move the video directly into mada_trash and purge its public MediaStore row silently.
+        val hasAllFilesAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+
+        if (hasAllFilesAccess && sourceFile != null && sourceFile.exists()) {
+            var movedSilently = false
+            try {
+                if (sourceFile.renameTo(stagedFile) && stagedFile.exists() && stagedFile.length() > 0L) {
+                    movedSilently = true
+                } else {
+                    // Cross-volume fallback: verified stream copy + direct original delete
+                    copyFileStream(sourceFile, stagedFile)
+                    val verified = stagedFile.exists() &&
+                        stagedFile.length() > 0L &&
+                        (expectedSize <= 0L || stagedFile.length() == expectedSize)
+                    if (verified) {
+                        val deletedOriginal = sourceFile.delete() || !sourceFile.exists()
+                        if (deletedOriginal) {
+                            movedSilently = true
+                        } else {
+                            stagedFile.delete()
+                        }
+                    } else if (stagedFile.exists()) {
+                        stagedFile.delete()
+                    }
+                }
+            } catch (_: Exception) {
+                try {
+                    if (stagedFile.exists() && sourceFile.exists()) {
+                        stagedFile.delete()
+                    }
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
+                movedSilently = false
+            }
+
+            if (movedSilently) {
+                if (mediaContentUri != null) {
+                    try {
+                        context.contentResolver.delete(mediaContentUri, null, null)
+                    } catch (_: Exception) {
+                        // Best-effort MediaStore row removal
+                    }
+                }
+                if (originalPath.isNotEmpty()) {
+                    try {
+                        val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                        context.contentResolver.delete(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            selection,
+                            arrayOf(originalPath)
+                        )
+                    } catch (_: Exception) {
+                        // Best-effort MediaStore cleanup by path
+                    }
+                }
+                val parentPath = if (originalPath.isNotEmpty()) File(originalPath).parent else null
+                val pathsToScan = if (!parentPath.isNullOrBlank()) {
+                    arrayOf(originalPath, parentPath)
+                } else if (originalPath.isNotEmpty()) {
+                    arrayOf(originalPath)
+                } else {
+                    emptyArray()
+                }
+                scanMediaPaths(pathsToScan)
+
+                val result = JSObject()
+                result.put("moved", true)
+                result.put("mode", "staged")
+                result.put("originalPath", originalPath)
+                result.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
+                result.put("trashPath", stagedFile.absolutePath)
+                result.put("uri", Uri.fromFile(stagedFile).toString())
+                call.resolve(result)
+                return
+            }
+        }
+
+        // FALLBACK PATH (Scoped Storage when MANAGE_EXTERNAL_STORAGE is refused):
         // 1. Copy original video privately into mada_trash and verify exact byte size before touching public file
         val copiedOk = try {
             if (sourceFile != null && sourceFile.exists() && sourceFile.canRead()) {

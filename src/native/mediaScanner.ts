@@ -48,6 +48,30 @@ export interface NativeMusicActionEvent {
   positionMs?: number;
 }
 
+export interface NativeAudioLoadPayload {
+  trackId: string;
+  path?: string;
+  contentUri?: string;
+  uri?: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  artworkUri?: string;
+  startTime?: number;
+  duration?: number;
+  playbackRate?: number;
+  hasNext?: boolean;
+  hasPrev?: boolean;
+}
+
+export interface NativeAudioStateEvent {
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  trackId: string;
+  ended: boolean;
+}
+
 export interface MadaMediaStorePluginInterface {
   scanAllMedia(): Promise<{
     items: NativeMediaRecord[];
@@ -100,6 +124,14 @@ export interface MadaMediaStorePluginInterface {
     percent: number;
   }>;
   requestNotificationPermission?(): Promise<{ granted: boolean }>;
+  hasAllFilesAccess?(): Promise<{ granted: boolean }>;
+  requestAllFilesAccess?(): Promise<{ granted: boolean }>;
+  nativeAudioLoadAndPlay?(options: NativeAudioLoadPayload): Promise<{ started: boolean }>;
+  nativeAudioPause?(): Promise<{ paused: boolean }>;
+  nativeAudioResume?(): Promise<{ resumed: boolean }>;
+  nativeAudioSeek?(options: { time: number }): Promise<{ time: number }>;
+  nativeAudioSetRate?(options: { rate: number }): Promise<{ rate: number }>;
+  nativeAudioStop?(): Promise<{ stopped: boolean }>;
   updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
   clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
   triggerHaptic?(): Promise<void>;
@@ -421,6 +453,123 @@ export async function requestNativeNotificationPermission(): Promise<boolean> {
     return Boolean(res.granted);
   } catch {
     return false;
+  }
+}
+
+export async function hasNativeAllFilesAccess(): Promise<boolean> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.hasAllFilesAccess !== 'function'
+  ) {
+    return true;
+  }
+  try {
+    const res = await MadaMediaStore.hasAllFilesAccess();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function requestNativeAllFilesAccess(): Promise<boolean> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.requestAllFilesAccess !== 'function'
+  ) {
+    return true;
+  }
+  try {
+    const res = await MadaMediaStore.requestAllFilesAccess();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeAudioLoadAndPlay(
+  payload: NativeAudioLoadPayload
+): Promise<boolean> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioLoadAndPlay !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const res = await MadaMediaStore.nativeAudioLoadAndPlay(payload);
+    return Boolean(res.started);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeAudioPause(): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioPause !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.nativeAudioPause();
+  } catch {
+    // Ignore native audio pause errors
+  }
+}
+
+export async function nativeAudioResume(): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioResume !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.nativeAudioResume();
+  } catch {
+    // Ignore native audio resume errors
+  }
+}
+
+export async function nativeAudioSeek(timeSec: number): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioSeek !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.nativeAudioSeek({ time: Math.max(0, timeSec) });
+  } catch {
+    // Ignore native audio seek errors
+  }
+}
+
+export async function nativeAudioSetRate(rate: number): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioSetRate !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.nativeAudioSetRate({ rate });
+  } catch {
+    // Ignore native audio rate errors
+  }
+}
+
+export async function nativeAudioStop(): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.nativeAudioStop !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.nativeAudioStop();
+  } catch {
+    // Ignore native audio stop errors
   }
 }
 

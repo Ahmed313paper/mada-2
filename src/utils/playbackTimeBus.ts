@@ -68,6 +68,57 @@ class PlaybackTimeBus {
 
 export const audioPlaybackBus = new PlaybackTimeBus();
 
+export interface NativeAudioStateDetail {
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  trackId: string;
+  ended: boolean;
+}
+
+/**
+ * Subscribes to native Android MadaAudioService 250ms state broadcasts ('mada:nativeAudioState'),
+ * automatically feeding live playback position/duration into audioPlaybackBus for zero-lag leaf UI updates.
+ */
+export function subscribeNativeAudioState(
+  onState: (detail: NativeAudioStateDetail) => void
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => undefined;
+  }
+
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<Partial<NativeAudioStateDetail>>).detail;
+    if (!detail || typeof detail.trackId !== 'string') return;
+    const normalized: NativeAudioStateDetail = {
+      isPlaying: Boolean(detail.isPlaying),
+      currentTime:
+        typeof detail.currentTime === 'number' && Number.isFinite(detail.currentTime)
+          ? Math.max(0, detail.currentTime)
+          : 0,
+      duration:
+        typeof detail.duration === 'number' && Number.isFinite(detail.duration)
+          ? Math.max(0, detail.duration)
+          : 0,
+      trackId: detail.trackId,
+      ended: Boolean(detail.ended),
+    };
+    if (normalized.trackId) {
+      audioPlaybackBus.publish(
+        normalized.trackId,
+        normalized.currentTime,
+        normalized.duration > 0 ? normalized.duration : undefined
+      );
+    }
+    onState(normalized);
+  };
+
+  window.addEventListener('mada:nativeAudioState', handler);
+  return () => {
+    window.removeEventListener('mada:nativeAudioState', handler);
+  };
+}
+
 /**
  * Leaf hook that subscribes to high-frequency audio time updates without
  * triggering re-renders in parent App/list components.

@@ -70,7 +70,7 @@ import {
   partitionExpiredTrashItems,
   saveTrashedItems,
 } from './utils/trashStorage';
-import { audioPlaybackBus } from './utils/playbackTimeBus';
+import { audioPlaybackBus, subscribeNativeAudioState } from './utils/playbackTimeBus';
 import {
   buildPlaylistIdsMap,
   deleteMediaFromStore,
@@ -85,10 +85,19 @@ import {
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
   exitNativeApp,
+  hasNativeAllFilesAccess,
+  isNativeAndroidOrIOS,
   moveNativeMediaFiles,
   moveNativeMediaToTrash,
+  nativeAudioLoadAndPlay,
+  nativeAudioPause,
+  nativeAudioResume,
+  nativeAudioSeek,
+  nativeAudioSetRate,
+  nativeAudioStop,
   permanentlyDeleteNativeMedia,
   renameNativeMediaFile,
+  requestNativeAllFilesAccess,
   requestNativeNotificationPermission,
   restoreNativeMediaFromTrash,
   scanDeviceMedia,
@@ -275,6 +284,11 @@ export default function App() {
   const importToastTimerRef = useRef<number | null>(null);
   const lastLongPressTriggeredAtRef = useRef(0);
   const hasRequestedNotificationPermRef = useRef(false);
+  const hasCheckedAllFilesOnLaunchRef = useRef(false);
+  const hasPromptedAllFilesForDeleteRef = useRef(false);
+  const nativeLoadedTrackIdRef = useRef<string | null>(null);
+  const lastNativePlayingStateRef = useRef<boolean>(false);
+  const lastNativeRateRef = useRef<number>(1);
 
   const [sortModalOpen, setSortModalOpen] = useState(false);
   const [streamModalOpen, setStreamModalOpen] = useState(false);
@@ -285,12 +299,21 @@ export default function App() {
   const [exitToastVisible, setExitToastVisible] = useState(false);
   const exitToastTimerRef = useRef<number | null>(null);
 
-  // Shared Audio + Web Audio DSP Engine for MiniPlayer & Music Studio
+  const isNativeAudioEngineActive =
+    isNativeAndroidOrIOS() &&
+    !activeVideo &&
+    Boolean(miniPlayer) &&
+    miniPlayer?.mode === 'audio' &&
+    miniPlayer?.item.kind === 'audio' &&
+    !miniPlayer?.item.uri.startsWith('blob:');
+
+  // Shared Audio + Web Audio DSP Engine for Web/PWA MiniPlayer & Music Studio
+  // (Kept idle on Native Android where MadaAudioService runs native MediaPlayer + PARTIAL_WAKE_LOCK)
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const { fadeInAndPlay, fadeOutAndPause } = useAudioDsp(
     audioElRef,
     dspState,
-    Boolean(miniPlayer)
+    Boolean(miniPlayer) && !isNativeAudioEngineActive
   );
   const { isInstalled } = usePWAInstall();
 
@@ -448,19 +471,21 @@ export default function App() {
     }
   }, [activeTab, settingsSubPage, purgeExpiredTrash]);
 
-  // Sync shared <audio> element with miniPlayer state
+  // Sync shared HTML5 <audio> element with miniPlayer state (muted/idle when Native Android Audio Engine owns playback)
   useEffect(() => {
     const el = audioElRef.current;
     if (!el) return;
 
-    if (!miniPlayer) {
+    if (!miniPlayer || isNativeAudioEngineActive) {
       el.pause();
+      el.muted = isNativeAudioEngineActive;
       el.currentTime = 0;
       el.removeAttribute('src');
       el.load();
       return;
     }
 
+    el.muted = false;
     const targetHref = new URL(miniPlayer.item.uri, window.location.origin).href;
     if (el.src !== targetHref) {
       el.src = miniPlayer.item.uri;
@@ -478,6 +503,7 @@ export default function App() {
       fadeOutAndPause(el);
     }
   }, [
+    isNativeAudioEngineActive,
     miniPlayer?.item.id,
     miniPlayer?.item.uri,
     miniPlayer?.isPlaying,
@@ -544,7 +570,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    performScan();
+    let active = true;
+    void performScan().then(async () => {
+      if (!active || !isNativeAndroidOrIOS() || hasCheckedAllFilesOnLaunchRef.current) return;
+      hasCheckedAllFilesOnLaunchRef.current = true;
+      const granted = await hasNativeAllFilesAccess();
+      if (!granted) {
+        try {
+          const alreadyPrompted = localStorage.getItem('mada_all_files_startup_prompted_v1');
+          if (!alreadyPrompted) {
+            localStorage.setItem('mada_all_files_startup_prompted_v1', '1');
+            await requestNativeAllFilesAccess();
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [performScan]);
 
   const isVideoSelectionMode =
@@ -940,9 +985,20 @@ export default function App() {
     }
   };
 
+  const ensureAllFilesAccessBeforeDelete = useCallback(async () => {
+    if (!isNativeAndroidOrIOS() || hasPromptedAllFilesForDeleteRef.current) return;
+    const granted = await hasNativeAllFilesAccess();
+    if (!granted) {
+      hasPromptedAllFilesForDeleteRef.current = true;
+      await requestNativeAllFilesAccess();
+    }
+  }, []);
+
   const moveVideosToTrash = useCallback(
     async (videos: MediaItem[], options?: { showToast?: boolean }) => {
       if (videos.length === 0) return;
+
+      await ensureAllFilesAccessBeforeDelete();
 
       const now = Date.now();
       const initialEntries = videos.map((v, idx) =>
@@ -972,6 +1028,8 @@ export default function App() {
         setMiniPlayer(null);
         setMusicStudioOpen(false);
         audioPlaybackBus.reset();
+        nativeLoadedTrackIdRef.current = null;
+        void nativeAudioStop();
         void clearNativeMusicMediaSession();
       }
 
@@ -1012,7 +1070,7 @@ export default function App() {
         }
       }
     },
-    [miniPlayer, t.trash, triggerImportToast]
+    [ensureAllFilesAccessBeforeDelete, miniPlayer, t.trash, triggerImportToast]
   );
 
   const handleDeleteItems = (itemIds: Set<string>) => {
@@ -1077,7 +1135,10 @@ export default function App() {
     if (miniPlayer && audioIdSet.has(miniPlayer.item.id)) {
       setMiniPlayer(null);
       setMusicStudioOpen(false);
+      nativeLoadedTrackIdRef.current = null;
+      lastNativePlayingStateRef.current = false;
       audioPlaybackBus.reset();
+      void nativeAudioStop();
       void clearNativeMusicMediaSession();
     }
 
@@ -1127,6 +1188,9 @@ export default function App() {
     resumeOverride?: Partial<ResumePlaybackState> | null,
     playlistQueueOverride?: ActivePlaylistQueue | null
   ) => {
+    nativeLoadedTrackIdRef.current = null;
+    lastNativePlayingStateRef.current = false;
+    void nativeAudioStop();
     void clearNativeMusicMediaSession();
     audioPlaybackBus.reset();
     setMiniPlayer(null);
@@ -1172,6 +1236,8 @@ export default function App() {
 
   const handleDeleteAndNext = useCallback(
     async (targetVideo: MediaItem) => {
+      await ensureAllFilesAccessBeforeDelete();
+
       const initialEntry = createTrashedMediaItem(targetVideo);
 
       setTrashItems((prev) => [
@@ -1255,6 +1321,7 @@ export default function App() {
     },
     [
       activePlaylistQueue,
+      ensureAllFilesAccessBeforeDelete,
       gestureSettings.autoResumeEnabled,
       perFileResumeMap,
       t.trash.movedLastVideoToast,
@@ -1571,6 +1638,14 @@ export default function App() {
 
   const handleSeekAudio = (sec: number) => {
     const clamped = Math.max(0, sec);
+    if (isNativeAudioEngineActive) {
+      void nativeAudioSeek(clamped);
+      const snap = audioPlaybackBus.getSnapshot();
+      const dur = snap.durationSec > 0 ? snap.durationSec : miniPlayer?.durationSec || 1;
+      audioPlaybackBus.publish(miniPlayer?.item.id ?? null, clamped, dur);
+      setMiniPlayer((prev) => (prev ? { ...prev, positionSec: clamped } : null));
+      return;
+    }
     const el = audioElRef.current;
     if (el) {
       el.currentTime = clamped;
@@ -1589,7 +1664,10 @@ export default function App() {
       el.pause();
       el.currentTime = 0;
     }
+    nativeLoadedTrackIdRef.current = null;
+    lastNativePlayingStateRef.current = false;
     audioPlaybackBus.reset();
+    void nativeAudioStop();
     void clearNativeMusicMediaSession();
     setLoopA(null);
     setLoopB(null);
@@ -1614,8 +1692,15 @@ export default function App() {
 
   const handleAudioPrev = () => {
     if (!miniPlayer) return;
+    const snap = audioPlaybackBus.getSnapshot();
     const el = audioElRef.current;
-    const pos = el ? el.currentTime : miniPlayer.positionSec;
+    const pos = isNativeAudioEngineActive
+      ? snap.trackId === miniPlayer.item.id
+        ? snap.positionSec
+        : miniPlayer.positionSec
+      : el
+        ? el.currentTime
+        : miniPlayer.positionSec;
     const res = resolvePrevTrackInQueue(
       activeQueueIds,
       miniPlayer.item.id,
@@ -1691,9 +1776,9 @@ export default function App() {
     miniPlayer?.item.kind === 'audio';
 
   useMediaSession({
-    enabled: isMusicSessionActive,
-    activeItem: isMusicSessionActive && miniPlayer ? miniPlayer.item : null,
-    isPlaying: Boolean(isMusicSessionActive && miniPlayer?.isPlaying),
+    enabled: isMusicSessionActive && !isNativeAudioEngineActive,
+    activeItem: isMusicSessionActive && !isNativeAudioEngineActive && miniPlayer ? miniPlayer.item : null,
+    isPlaying: Boolean(isMusicSessionActive && !isNativeAudioEngineActive && miniPlayer?.isPlaying),
     headsetPauseOnDisconnect: gestureSettings.headsetPauseOnDisconnect,
     seekStepSec: gestureSettings.doubleTapSeekSec,
     onPlay: () =>
@@ -1715,6 +1800,172 @@ export default function App() {
     onHeadsetDisconnectPause: triggerHeadsetToast,
   });
 
+  // Native Android Background Audio Engine (MadaAudioService MediaPlayer + PARTIAL_WAKE_LOCK)
+  const nativeAudioStateHandlerRef = useRef((_detail: {
+    isPlaying: boolean;
+    currentTime: number;
+    duration: number;
+    trackId: string;
+    ended: boolean;
+  }) => {});
+  nativeAudioStateHandlerRef.current = (detail) => {
+    if (!miniPlayer || detail.trackId !== miniPlayer.item.id) return;
+
+    lastNativePlayingStateRef.current = detail.isPlaying;
+
+    if (
+      !detail.ended &&
+      loopA !== null &&
+      loopB !== null &&
+      loopB > loopA + 0.1 &&
+      detail.currentTime >= loopB
+    ) {
+      void nativeAudioSeek(loopA);
+      return;
+    }
+
+    if (detail.ended) {
+      nativeLoadedTrackIdRef.current = null;
+      if (audioSleepAtEndOfTrack) {
+        setAudioSleepAtEndOfTrack(false);
+        setMiniPlayer((prev) =>
+          prev ? { ...prev, isPlaying: false, positionSec: 0 } : null
+        );
+        return;
+      }
+      const res = resolveNextTrackInQueue(
+        activeQueueIds,
+        miniPlayer.item.id,
+        musicRepeatMode
+      );
+      if (res.restartCurrent) {
+        const track = miniPlayer.item;
+        nativeLoadedTrackIdRef.current = track.id;
+        lastNativePlayingStateRef.current = true;
+        void nativeAudioLoadAndPlay({
+          trackId: track.id,
+          path: track.filePath,
+          contentUri: track.contentUri,
+          uri: track.uri,
+          title: track.title,
+          artist: track.artist || 'MIRVA',
+          album: track.album || track.folderName || 'MADA',
+          artworkUri: track.artworkFilePath || track.artworkUri || '',
+          startTime: 0,
+          duration: miniPlayer.durationSec || Math.max(0.2, track.durationMs / 1000),
+          playbackRate: miniPlayer.playbackRate || 1,
+          hasNext: hasNextAudioTrack,
+          hasPrev: hasPrevAudioTrack,
+        });
+        setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true, positionSec: 0 } : null));
+        return;
+      }
+      if (res.nextId) {
+        const nextTrack = audioById.get(res.nextId);
+        if (nextTrack) {
+          handlePlayAudioTrack(nextTrack, false);
+          return;
+        }
+      }
+      setMiniPlayer((prev) =>
+        prev ? { ...prev, isPlaying: false, positionSec: 0 } : null
+      );
+      return;
+    }
+
+    setMiniPlayer((prev) => {
+      if (!prev || prev.item.id !== detail.trackId) return prev;
+      const nextDuration =
+        detail.duration > 0 && Math.abs(prev.durationSec - detail.duration) > 0.25
+          ? detail.duration
+          : prev.durationSec;
+      if (prev.isPlaying === detail.isPlaying && nextDuration === prev.durationSec) {
+        return prev;
+      }
+      return {
+        ...prev,
+        isPlaying: detail.isPlaying,
+        durationSec: nextDuration,
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (!isNativeAndroidOrIOS()) return;
+    return subscribeNativeAudioState((detail) => {
+      nativeAudioStateHandlerRef.current(detail);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeAudioEngineActive || !miniPlayer) {
+      if (nativeLoadedTrackIdRef.current !== null) {
+        nativeLoadedTrackIdRef.current = null;
+        lastNativePlayingStateRef.current = false;
+        void nativeAudioStop();
+      }
+      return;
+    }
+
+    const syncNativeEngine = async () => {
+      const track = miniPlayer.item;
+      const targetRate = miniPlayer.playbackRate || 1;
+
+      if (nativeLoadedTrackIdRef.current !== track.id) {
+        if (!miniPlayer.isPlaying) {
+          return;
+        }
+        if (!hasRequestedNotificationPermRef.current) {
+          hasRequestedNotificationPermRef.current = true;
+          await requestNativeNotificationPermission();
+        }
+        nativeLoadedTrackIdRef.current = track.id;
+        lastNativePlayingStateRef.current = true;
+        lastNativeRateRef.current = targetRate;
+
+        await nativeAudioLoadAndPlay({
+          trackId: track.id,
+          path: track.filePath,
+          contentUri: track.contentUri,
+          uri: track.uri,
+          title: track.title,
+          artist: track.artist || 'MIRVA',
+          album: track.album || track.folderName || 'MADA',
+          artworkUri: track.artworkFilePath || track.artworkUri || '',
+          startTime: miniPlayer.positionSec || 0,
+          duration: miniPlayer.durationSec || Math.max(0.2, track.durationMs / 1000),
+          playbackRate: targetRate,
+          hasNext: hasNextAudioTrack,
+          hasPrev: hasPrevAudioTrack,
+        });
+        return;
+      }
+
+      if (miniPlayer.isPlaying !== lastNativePlayingStateRef.current) {
+        lastNativePlayingStateRef.current = miniPlayer.isPlaying;
+        if (miniPlayer.isPlaying) {
+          await nativeAudioResume();
+        } else {
+          await nativeAudioPause();
+        }
+      }
+
+      if (Math.abs(targetRate - lastNativeRateRef.current) > 0.001) {
+        lastNativeRateRef.current = targetRate;
+        await nativeAudioSetRate(targetRate);
+      }
+    };
+
+    void syncNativeEngine();
+  }, [
+    isNativeAudioEngineActive,
+    miniPlayer?.item.id,
+    miniPlayer?.isPlaying,
+    miniPlayer?.playbackRate,
+    hasNextAudioTrack,
+    hasPrevAudioTrack,
+  ]);
+
   // Native Android MediaSessionCompat + Foreground Service + Dynamic Island / Dynamic Port (STRICTLY Music-Only)
   const nativeMusicCallbacksRef = useRef({
     onPlay: () => {},
@@ -1725,13 +1976,30 @@ export default function App() {
     onStop: () => {},
   });
   nativeMusicCallbacksRef.current = {
-    onPlay: () =>
-      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true } : null)),
-    onPause: () =>
-      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: false } : null)),
+    onPlay: () => {
+      if (isNativeAudioEngineActive) {
+        lastNativePlayingStateRef.current = true;
+      }
+      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true } : null));
+    },
+    onPause: () => {
+      if (isNativeAudioEngineActive) {
+        lastNativePlayingStateRef.current = false;
+      }
+      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: false } : null));
+    },
     onNext: handleAudioNext,
     onPrev: handleAudioPrev,
-    onSeekTo: handleSeekAudio,
+    onSeekTo: (sec: number) => {
+      if (isNativeAudioEngineActive) {
+        const snap = audioPlaybackBus.getSnapshot();
+        const dur = snap.durationSec > 0 ? snap.durationSec : miniPlayer?.durationSec || 1;
+        audioPlaybackBus.publish(miniPlayer?.item.id ?? null, sec, dur);
+        setMiniPlayer((prev) => (prev ? { ...prev, positionSec: sec } : null));
+        return;
+      }
+      handleSeekAudio(sec);
+    },
     onStop: handleCloseMiniPlayer,
   };
 
@@ -1763,6 +2031,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isNativeAudioEngineActive) {
+      // MadaAudioService drives MediaSessionCompat + Foreground Notification directly from native MediaPlayer
+      return;
+    }
     if (!isMusicSessionActive || !miniPlayer) {
       void clearNativeMusicMediaSession();
       return;
@@ -1798,6 +2070,7 @@ export default function App() {
 
     void syncNativeSession();
   }, [
+    isNativeAudioEngineActive,
     isMusicSessionActive,
     miniPlayer?.item.id,
     miniPlayer?.item.title,

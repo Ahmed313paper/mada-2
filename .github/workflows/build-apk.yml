@@ -149,6 +149,10 @@ jobs:
                   "            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode)\n"
                   "            return\n"
                   "        }\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_ALL_FILES_ACCESS) {\n"
+                  "            MadaMediaStorePlugin.handleAllFilesAccessActivityResult()\n"
+                  "            return\n"
+                  "        }\n"
                   "        super.onActivityResult(requestCode, resultCode, data)\n"
                   "    }\n"
               )
@@ -242,6 +246,10 @@ jobs:
                   "            MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode);\n"
                   "            return;\n"
                   "        }\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_ALL_FILES_ACCESS) {\n"
+                  "            MadaMediaStorePlugin.handleAllFilesAccessActivityResult();\n"
+                  "            return;\n"
+                  "        }\n"
                   "        super.onActivityResult(requestCode, resultCode, data);\n"
                   "    }\n"
               )
@@ -319,25 +327,30 @@ jobs:
 
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           ANDROID_NS = "http://schemas.android.com/apk/res/android"
+          TOOLS_NS = "http://schemas.android.com/tools"
           ET.register_namespace("android", ANDROID_NS)
+          ET.register_namespace("tools", TOOLS_NS)
 
           tree = ET.parse(manifest_path)
           root = tree.getroot()
 
           required_permissions = [
-              ("android.permission.INTERNET", None),
-              ("android.permission.READ_MEDIA_VIDEO", None),
-              ("android.permission.READ_MEDIA_AUDIO", None),
-              ("android.permission.READ_EXTERNAL_STORAGE", "32"),
-              ("android.permission.WRITE_EXTERNAL_STORAGE", "32"),
-              ("android.permission.FOREGROUND_SERVICE", None),
-              ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None),
-              ("android.permission.POST_NOTIFICATIONS", None),
-              ("android.permission.VIBRATE", None),
+              ("android.permission.INTERNET", None, None),
+              ("android.permission.READ_MEDIA_VIDEO", None, None),
+              ("android.permission.READ_MEDIA_AUDIO", None, None),
+              ("android.permission.READ_EXTERNAL_STORAGE", "32", None),
+              ("android.permission.WRITE_EXTERNAL_STORAGE", "32", None),
+              ("android.permission.MANAGE_EXTERNAL_STORAGE", None, "ScopedStorage"),
+              ("android.permission.WAKE_LOCK", None, None),
+              ("android.permission.FOREGROUND_SERVICE", None, None),
+              ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None, None),
+              ("android.permission.POST_NOTIFICATIONS", None, None),
+              ("android.permission.VIBRATE", None, None),
           ]
 
           name_attr = f"{{{ANDROID_NS}}}name"
           max_sdk_attr = f"{{{ANDROID_NS}}}maxSdkVersion"
+          tools_ignore_attr = f"{{{TOOLS_NS}}}ignore"
 
           existing = {}
           for elem in root.findall("uses-permission"):
@@ -345,7 +358,7 @@ jobs:
               if perm_name:
                   existing[perm_name] = elem
 
-          for perm_name, max_sdk in required_permissions:
+          for perm_name, max_sdk, tools_ignore in required_permissions:
               if perm_name in existing:
                   elem = existing[perm_name]
               else:
@@ -356,6 +369,8 @@ jobs:
                   elem.set(max_sdk_attr, max_sdk)
               elif max_sdk_attr in elem.attrib:
                   del elem.attrib[max_sdk_attr]
+              if tools_ignore is not None:
+                  elem.set(tools_ignore_attr, tools_ignore)
 
           app_elem = root.find("application")
           if app_elem is not None:

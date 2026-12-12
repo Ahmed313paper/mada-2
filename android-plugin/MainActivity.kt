@@ -42,6 +42,10 @@ class MainActivity : BridgeActivity() {
             MadaMediaStorePlugin.handleTrashDeleteActivityResult(resultCode)
             return
         }
+        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_ALL_FILES_ACCESS) {
+            MadaMediaStorePlugin.handleAllFilesAccessActivityResult()
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 }
