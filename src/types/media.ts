@@ -89,6 +89,7 @@ export interface MediaItem {
   posterGradient?: string;
   thumbnailUri?: string;
   artworkUri?: string;
+  artworkFilePath?: string;
   defaultLrc?: string;
   defaultSrt?: string;
 }

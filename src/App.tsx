@@ -69,6 +69,7 @@ import {
   partitionExpiredTrashItems,
   saveTrashedItems,
 } from './utils/trashStorage';
+import { audioPlaybackBus } from './utils/playbackTimeBus';
 import {
   buildPlaylistIdsMap,
   deleteMediaFromStore,
@@ -79,14 +80,18 @@ import {
 } from './utils/persistentMediaStore';
 import { Capacitor } from '@capacitor/core';
 import {
+  clearNativeMusicMediaSession,
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
   moveNativeMediaFiles,
   moveNativeMediaToTrash,
   permanentlyDeleteNativeMedia,
   renameNativeMediaFile,
+  requestNativeNotificationPermission,
   restoreNativeMediaFromTrash,
   scanDeviceMedia,
+  subscribeNativeMusicMediaActions,
+  updateNativeMusicMediaSession,
 } from './native/mediaScanner';
 import { useBackGuard } from './hooks/useBackGuard';
 import { useAudioDsp } from './hooks/useAudioDsp';
@@ -261,6 +266,7 @@ export default function App() {
   const [importToastMessage, setImportToastMessage] = useState<string | null>(null);
   const importToastTimerRef = useRef<number | null>(null);
   const lastLongPressTriggeredAtRef = useRef(0);
+  const hasRequestedNotificationPermRef = useRef(false);
 
   const [sortModalOpen, setSortModalOpen] = useState(false);
   const [streamModalOpen, setStreamModalOpen] = useState(false);
@@ -877,41 +883,113 @@ export default function App() {
     }
   };
 
+  const moveVideosToTrash = useCallback(
+    async (videos: MediaItem[], options?: { showToast?: boolean }) => {
+      if (videos.length === 0) return;
+
+      const now = Date.now();
+      const initialEntries = videos.map((v, idx) =>
+        createTrashedMediaItem(v, undefined, now + idx)
+      );
+      const trashedIdSet = new Set(videos.map((v) => v.id));
+
+      setTrashItems((prev) => [
+        ...initialEntries,
+        ...prev.filter((entry) => !trashedIdSet.has(entry.id)),
+      ]);
+
+      setResumeState((prev) => (prev && trashedIdSet.has(prev.mediaId) ? null : prev));
+      setLastWatchedByFolder((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [folder, mediaId] of Object.entries(next)) {
+          if (trashedIdSet.has(mediaId)) {
+            delete next[folder];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      if (miniPlayer && trashedIdSet.has(miniPlayer.item.id)) {
+        setMiniPlayer(null);
+        setMusicStudioOpen(false);
+        audioPlaybackBus.reset();
+        void clearNativeMusicMediaSession();
+      }
+
+      if (options?.showToast) {
+        triggerImportToast(t.trash.movedToTrashToast(videos.length));
+      }
+
+      // Stage each file natively into mada_trash (falls back cleanly to metadata-hide on scoped storage)
+      for (let i = 0; i < videos.length; i++) {
+        const video = videos[i];
+        const initial = initialEntries[i];
+        const nativeMove = await moveNativeMediaToTrash({
+          id: video.id,
+          filePath: video.filePath,
+          uri: video.uri,
+        });
+
+        if (nativeMove.moved || nativeMove.trashPath) {
+          const finalized = createTrashedMediaItem(video, nativeMove, initial.trashedAt);
+          setTrashItems((prev) =>
+            prev.map((entry) => (entry.id === video.id ? finalized : entry))
+          );
+        }
+      }
+    },
+    [miniPlayer, t.trash, triggerImportToast]
+  );
+
   const handleDeleteItems = (itemIds: Set<string>) => {
-    const deletedTargets = mediaItems
-      .filter((m) => itemIds.has(m.id))
-      .map((m) => ({ filePath: m.filePath, uri: m.uri }));
+    const matchedItems = mediaItems.filter((m) => itemIds.has(m.id));
+    const videoTargets = matchedItems.filter((m) => m.kind === 'video');
+    const audioTargets = matchedItems.filter((m) => m.kind !== 'video');
+
+    if (videoTargets.length > 0) {
+      void moveVideosToTrash(videoTargets, { showToast: true });
+    }
+
+    if (audioTargets.length === 0) {
+      if (selectedFolderPath) {
+        const trashedVideoIds = new Set(videoTargets.map((v) => v.id));
+        const stillHasVideosInCurrent = visibleMediaItems.some(
+          (m) =>
+            m.kind === 'video' &&
+            m.folderPath === selectedFolderPath &&
+            !trashedVideoIds.has(m.id)
+        );
+        if (!stillHasVideosInCurrent) {
+          setSelectedFolderPath(null);
+        }
+      }
+      return;
+    }
+
+    const audioIdSet = new Set(audioTargets.map((a) => a.id));
+    const deletedTargets = audioTargets.map((m) => ({ filePath: m.filePath, uri: m.uri }));
 
     const res = deleteMediaItemsById({
       items: mediaItems,
       pinnedMap,
       favoriteIds: favoriteIdsList,
       resumeState,
-      idsToDelete: itemIds,
+      idsToDelete: audioIdSet,
     });
 
     setMediaItems(res.items);
     setPinnedMap(res.pinnedMap);
     setFavoriteIdsList(res.favoriteIds);
     setResumeState(res.resumeState);
-    void deleteMediaFromStore(Array.from(itemIds));
+    void deleteMediaFromStore(Array.from(audioIdSet));
     setPerFileResumeMap((prev) => {
       const next = { ...prev };
       let changed = false;
-      for (const id of itemIds) {
+      for (const id of audioIdSet) {
         if (next[id]) {
           delete next[id];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-    setLastWatchedByFolder((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const [folder, mediaId] of Object.entries(next)) {
-        if (itemIds.has(mediaId)) {
-          delete next[folder];
           changed = true;
         }
       }
@@ -920,13 +998,15 @@ export default function App() {
     setVideoPlaylists((prev) =>
       prev.map((pl) => ({
         ...pl,
-        videoIds: pl.videoIds.filter((id) => !itemIds.has(id)),
+        videoIds: pl.videoIds.filter((id) => !audioIdSet.has(id)),
       }))
     );
 
-    if (miniPlayer && itemIds.has(miniPlayer.item.id)) {
+    if (miniPlayer && audioIdSet.has(miniPlayer.item.id)) {
       setMiniPlayer(null);
       setMusicStudioOpen(false);
+      audioPlaybackBus.reset();
+      void clearNativeMusicMediaSession();
     }
 
     for (const blobUri of res.orphanBlobUris) {
@@ -934,15 +1014,6 @@ export default function App() {
     }
     if (deletedTargets.length > 0) {
       void deleteNativeMediaFiles(deletedTargets);
-    }
-
-    if (selectedFolderPath) {
-      const stillHasVideosInCurrent = res.items.some(
-        (m) => m.kind === 'video' && m.folderPath === selectedFolderPath
-      );
-      if (!stillHasVideosInCurrent) {
-        setSelectedFolderPath(null);
-      }
     }
   };
 
@@ -984,6 +1055,8 @@ export default function App() {
     resumeOverride?: Partial<ResumePlaybackState> | null,
     playlistQueueOverride?: ActivePlaylistQueue | null
   ) => {
+    void clearNativeMusicMediaSession();
+    audioPlaybackBus.reset();
     setMiniPlayer(null);
     setMusicStudioOpen(false);
     setVideoDrawerSubModal('none');
@@ -1407,11 +1480,17 @@ export default function App() {
   };
 
   const handleSeekAudio = (sec: number) => {
+    const clamped = Math.max(0, sec);
     const el = audioElRef.current;
     if (el) {
-      el.currentTime = Math.max(0, sec);
+      el.currentTime = clamped;
     }
-    setMiniPlayer((prev) => (prev ? { ...prev, positionSec: Math.max(0, sec) } : null));
+    const dur =
+      el && Number.isFinite(el.duration) && el.duration > 0
+        ? el.duration
+        : miniPlayer?.durationSec || 1;
+    audioPlaybackBus.publish(miniPlayer?.item.id ?? null, clamped, dur);
+    setMiniPlayer((prev) => (prev ? { ...prev, positionSec: clamped } : null));
   };
 
   const handleCloseMiniPlayer = () => {
@@ -1420,6 +1499,8 @@ export default function App() {
       el.pause();
       el.currentTime = 0;
     }
+    audioPlaybackBus.reset();
+    void clearNativeMusicMediaSession();
     setLoopA(null);
     setLoopB(null);
     setAudioSleepRemainingSec(0);
@@ -1513,10 +1594,16 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [audioSleepRemainingSec, miniPlayer?.isPlaying]);
 
+  const isMusicSessionActive =
+    !activeVideo &&
+    Boolean(miniPlayer) &&
+    miniPlayer?.mode === 'audio' &&
+    miniPlayer?.item.kind === 'audio';
+
   useMediaSession({
-    enabled: !activeVideo,
-    activeItem: miniPlayer ? miniPlayer.item : null,
-    isPlaying: Boolean(miniPlayer?.isPlaying),
+    enabled: isMusicSessionActive,
+    activeItem: isMusicSessionActive && miniPlayer ? miniPlayer.item : null,
+    isPlaying: Boolean(isMusicSessionActive && miniPlayer?.isPlaying),
     headsetPauseOnDisconnect: gestureSettings.headsetPauseOnDisconnect,
     seekStepSec: gestureSettings.doubleTapSeekSec,
     onPlay: () =>
@@ -1530,13 +1617,110 @@ export default function App() {
       const next = Math.max(0, Math.min(maxDur, el.currentTime + deltaSec));
       handleSeekAudio(next);
     },
-    onPrev: miniPlayer?.item.kind === 'audio' ? handleAudioPrev : undefined,
+    onPrev: isMusicSessionActive ? handleAudioPrev : undefined,
     onNext:
-      miniPlayer?.item.kind === 'audio' && hasNextAudioTrack
+      isMusicSessionActive && hasNextAudioTrack
         ? handleAudioNext
         : undefined,
     onHeadsetDisconnectPause: triggerHeadsetToast,
   });
+
+  // Native Android MediaSessionCompat + Foreground Service + Dynamic Island / Dynamic Port (STRICTLY Music-Only)
+  const nativeMusicCallbacksRef = useRef({
+    onPlay: () => {},
+    onPause: () => {},
+    onNext: () => {},
+    onPrev: () => {},
+    onSeekTo: (_sec: number) => {},
+    onStop: () => {},
+  });
+  nativeMusicCallbacksRef.current = {
+    onPlay: () =>
+      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true } : null)),
+    onPause: () =>
+      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: false } : null)),
+    onNext: handleAudioNext,
+    onPrev: handleAudioPrev,
+    onSeekTo: handleSeekAudio,
+    onStop: handleCloseMiniPlayer,
+  };
+
+  useEffect(() => {
+    return subscribeNativeMusicMediaActions((event) => {
+      switch (event.action) {
+        case 'play':
+          nativeMusicCallbacksRef.current.onPlay();
+          break;
+        case 'pause':
+          nativeMusicCallbacksRef.current.onPause();
+          break;
+        case 'next':
+          nativeMusicCallbacksRef.current.onNext();
+          break;
+        case 'previous':
+          nativeMusicCallbacksRef.current.onPrev();
+          break;
+        case 'seekto':
+          if (typeof event.positionMs === 'number') {
+            nativeMusicCallbacksRef.current.onSeekTo(event.positionMs / 1000);
+          }
+          break;
+        case 'stop':
+          nativeMusicCallbacksRef.current.onStop();
+          break;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isMusicSessionActive || !miniPlayer) {
+      void clearNativeMusicMediaSession();
+      return;
+    }
+
+    const syncNativeSession = async () => {
+      if (miniPlayer.isPlaying && !hasRequestedNotificationPermRef.current) {
+        hasRequestedNotificationPermRef.current = true;
+        await requestNativeNotificationPermission();
+      }
+
+      const el = audioElRef.current;
+      const livePosSec =
+        el && Number.isFinite(el.currentTime) ? el.currentTime : miniPlayer.positionSec;
+      const liveDurSec =
+        el && Number.isFinite(el.duration) && el.duration > 0
+          ? el.duration
+          : miniPlayer.durationSec;
+
+      await updateNativeMusicMediaSession({
+        title: miniPlayer.item.title,
+        artist: miniPlayer.item.artist || 'MIRVA',
+        album: miniPlayer.item.album || miniPlayer.item.folderName || 'MADA',
+        durationMs: Math.round(Math.max(0, liveDurSec) * 1000),
+        positionMs: Math.round(Math.max(0, livePosSec) * 1000),
+        isPlaying: miniPlayer.isPlaying,
+        speed: miniPlayer.playbackRate || 1,
+        artworkPath: miniPlayer.item.artworkFilePath || '',
+        hasNext: hasNextAudioTrack,
+        hasPrev: hasPrevAudioTrack,
+      });
+    };
+
+    void syncNativeSession();
+  }, [
+    isMusicSessionActive,
+    miniPlayer?.item.id,
+    miniPlayer?.item.title,
+    miniPlayer?.item.artist,
+    miniPlayer?.item.album,
+    miniPlayer?.item.artworkFilePath,
+    miniPlayer?.isPlaying,
+    miniPlayer?.playbackRate,
+    miniPlayer?.durationSec,
+    miniPlayer?.positionSec,
+    hasNextAudioTrack,
+    hasPrevAudioTrack,
+  ]);
 
   const handleImportItems = (items: MediaItem[]) => {
     if (items.length === 0) return;
@@ -1651,6 +1835,13 @@ export default function App() {
           ) {
             el.currentTime = Math.min(miniPlayer.positionSec, el.duration || miniPlayer.positionSec);
           }
+          audioPlaybackBus.publish(
+            miniPlayer?.item.id ?? null,
+            el.currentTime,
+            Number.isFinite(el.duration) && el.duration > 0
+              ? el.duration
+              : miniPlayer?.durationSec || 1
+          );
         }}
         onTimeUpdate={() => {
           const el = audioElRef.current;
@@ -1663,8 +1854,12 @@ export default function App() {
           ) {
             el.currentTime = loopA;
           }
-          setMiniPlayer((prev) =>
-            prev ? { ...prev, positionSec: el.currentTime } : null
+          audioPlaybackBus.publish(
+            miniPlayer?.item.id ?? null,
+            el.currentTime,
+            Number.isFinite(el.duration) && el.duration > 0
+              ? el.duration
+              : miniPlayer?.durationSec || 1
           );
         }}
         onEnded={() => {
@@ -1861,42 +2056,46 @@ export default function App() {
         )}
 
         {activeTab === 'music' && (
-          <MusicTab
-            tracks={visibleMediaItems}
-            activeTrackId={miniPlayer?.item.id}
-            isPlaying={Boolean(miniPlayer?.isPlaying)}
-            favoriteIds={favoriteSet}
-            playlists={videoPlaylists}
-            sortConfig={sortConfig}
-            language={language}
-            showScrollbar={!showSplash}
-            bottomPaddingClass={mainBottomPadding}
-            expandedGroupId={expandedMusicGroupId}
-            selection={musicSelection}
-            activeFileModal={musicFileModal}
-            onSelectExpandedGroupId={setExpandedMusicGroupId}
-            onChangeSelection={setMusicSelection}
-            onSetActiveFileModal={setMusicFileModal}
-            onLongPressSelectionActivated={(ts) => {
-              lastLongPressTriggeredAtRef.current = ts;
-            }}
-            onPlayTrack={handlePlayAudioTrack}
-            onPlayAll={handlePlayAllMusic}
-            onOpenTrimmerForTrack={handleOpenTrimmerForTrack}
-            onToggleFavorite={handleToggleFavorite}
-            onRenameFolder={handleRenameFolder}
-            onRenameTrack={handleRenameVideo}
-            onDeleteItems={handleDeleteItems}
-            onAddToExistingPlaylist={handleAddToExistingPlaylist}
-            onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
-            onCreateEmptyPlaylist={handleCreateEmptyPlaylist}
-            onOpenSortModal={() => setSortModalOpen(true)}
-            onOpenImportModal={() => setImportModalOpen(true)}
-          />
+          <div key="tab-music" className="flex-1 min-h-0 flex flex-col overflow-hidden mada-tab-enter">
+            <MusicTab
+              tracks={visibleMediaItems}
+              activeTrackId={miniPlayer?.item.id}
+              isPlaying={Boolean(miniPlayer?.isPlaying)}
+              favoriteIds={favoriteSet}
+              playlists={videoPlaylists}
+              sortConfig={sortConfig}
+              language={language}
+              showScrollbar={!showSplash}
+              bottomPaddingClass={mainBottomPadding}
+              expandedGroupId={expandedMusicGroupId}
+              selection={musicSelection}
+              activeFileModal={musicFileModal}
+              onSelectExpandedGroupId={setExpandedMusicGroupId}
+              onChangeSelection={setMusicSelection}
+              onSetActiveFileModal={setMusicFileModal}
+              onLongPressSelectionActivated={(ts) => {
+                lastLongPressTriggeredAtRef.current = ts;
+              }}
+              onPlayTrack={handlePlayAudioTrack}
+              onPlayAll={handlePlayAllMusic}
+              onOpenTrimmerForTrack={handleOpenTrimmerForTrack}
+              onToggleFavorite={handleToggleFavorite}
+              onRenameFolder={handleRenameFolder}
+              onRenameTrack={handleRenameVideo}
+              onDeleteItems={handleDeleteItems}
+              onAddToExistingPlaylist={handleAddToExistingPlaylist}
+              onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
+              onCreateEmptyPlaylist={handleCreateEmptyPlaylist}
+              onOpenImportModal={() => setImportModalOpen(true)}
+            />
+          </div>
         )}
 
         {activeTab === 'settings' && (
-          <div className="flex-1 min-h-0 w-full overflow-y-auto mada-scroll-container">
+          <div
+            key="tab-settings"
+            className="flex-1 min-h-0 w-full overflow-y-auto mada-scroll-container mada-tab-enter"
+          >
             <div className={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${mainBottomPadding}`}>
               <SettingsTab
                 theme={theme}
@@ -1951,13 +2150,14 @@ export default function App() {
           onClose={handleCloseMiniPlayer}
           onExpand={(mini) => {
             if (mini.item.kind === 'video') {
+              const livePos = audioElRef.current?.currentTime ?? mini.positionSec;
               setMiniPlayer(null);
               handlePlayVideo(mini.item, {
                 mediaId: mini.item.id,
                 title: mini.item.title,
                 uri: mini.item.uri,
                 folderPath: mini.item.folderPath,
-                positionSec: mini.positionSec,
+                positionSec: livePos,
                 durationSec: mini.durationSec,
                 playbackRate: mini.playbackRate,
                 subtitlesEnabled:

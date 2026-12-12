@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import { MediaItem, MediaKind } from '../types/media';
 import {
   extractFolderFromRelativePath,
@@ -24,8 +24,27 @@ export interface NativeMediaRecord {
   uri: string;
   thumbnailUri?: string;
   artworkUri?: string;
+  artworkFilePath?: string;
   mimeType: string;
   kind?: MediaKind;
+}
+
+export interface NativeMusicSessionPayload {
+  title: string;
+  artist?: string;
+  album?: string;
+  durationMs: number;
+  positionMs: number;
+  isPlaying: boolean;
+  speed?: number;
+  artworkPath?: string;
+  hasNext?: boolean;
+  hasPrev?: boolean;
+}
+
+export interface NativeMusicActionEvent {
+  action: 'play' | 'pause' | 'next' | 'previous' | 'seekto' | 'stop';
+  positionMs?: number;
 }
 
 export interface MadaMediaStorePluginInterface {
@@ -64,6 +83,13 @@ export interface MadaMediaStorePluginInterface {
   }): Promise<{
     deleted: boolean;
   }>;
+  requestNotificationPermission?(): Promise<{ granted: boolean }>;
+  updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
+  clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
+  addListener?(
+    eventName: 'musicMediaAction',
+    listenerFunc: (event: NativeMusicActionEvent) => void
+  ): Promise<PluginListenerHandle>;
   deleteMedia?(options: { uris: string[] }): Promise<{ deletedCount: number }>;
   deleteMediaFile?(options: { filePath?: string; uri?: string }): Promise<{
     deleted: boolean;
@@ -146,6 +172,7 @@ export async function scanDeviceMedia(): Promise<ScanResult> {
         uri: Capacitor.convertFileSrc(rec.uri),
         thumbnailUri: rec.thumbnailUri ? Capacitor.convertFileSrc(rec.thumbnailUri) : undefined,
         artworkUri: rec.artworkUri ? Capacitor.convertFileSrc(rec.artworkUri) : undefined,
+        artworkFilePath: rec.artworkFilePath,
         mimeType: rec.mimeType || (kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
         kind,
       };
@@ -301,6 +328,81 @@ export async function permanentlyDeleteNativeMedia(options: {
   } catch {
     return false;
   }
+}
+
+export async function requestNativeNotificationPermission(): Promise<boolean> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.requestNotificationPermission !== 'function'
+  ) {
+    return true;
+  }
+  try {
+    const res = await MadaMediaStore.requestNotificationPermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function updateNativeMusicMediaSession(
+  payload: NativeMusicSessionPayload
+): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.updateMusicMediaSession !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.updateMusicMediaSession(payload);
+  } catch {
+    // Ignore native session update errors
+  }
+}
+
+export async function clearNativeMusicMediaSession(): Promise<void> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.clearMusicMediaSession !== 'function'
+  ) {
+    return;
+  }
+  try {
+    await MadaMediaStore.clearMusicMediaSession();
+  } catch {
+    // Ignore native session clear errors
+  }
+}
+
+export function subscribeNativeMusicMediaActions(
+  listener: (event: NativeMusicActionEvent) => void
+): () => void {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.addListener !== 'function') {
+    return () => undefined;
+  }
+  let active = true;
+  let handle: PluginListenerHandle | null = null;
+
+  void MadaMediaStore.addListener('musicMediaAction', (event) => {
+    if (active) listener(event);
+  })
+    .then((resolved) => {
+      if (!active) {
+        void resolved.remove();
+      } else {
+        handle = resolved;
+      }
+    })
+    .catch(() => undefined);
+
+  return () => {
+    active = false;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
 }
 
 export async function deleteNativeMediaFiles(

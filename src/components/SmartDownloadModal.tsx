@@ -120,7 +120,7 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
               </span>
             </div>
             <span className="font-mono-num text-xs font-bold text-[var(--mada-muted)] shrink-0">
-              v1.0.0
+              v2.4
             </span>
           </div>
 

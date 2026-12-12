@@ -465,6 +465,7 @@ export interface Translations {
     emptyTrashNowBtn: string;
     emptyTrashConfirmPrompt: string;
     movedLastVideoToast: string;
+    movedToTrashToast: (count: number) => string;
     restoredToast: string;
     permanentlyDeletedToast: string;
     emptiedTrashToast: string;
@@ -563,11 +564,13 @@ const AR: Translations = {
     createAndMove: 'إنشاء ونقل',
     deleteConfirmTitle: 'تأكيد الحذف',
     deleteConfirmBody: (n, isFolders, isAudio) =>
-      isFolders
-        ? `هل تريد إزالة ${n} مجلد من المكتبة؟ سيتم حذف جميع المقاطع المرتبطة به من العرض الحالي.`
-        : isAudio
-          ? `هل تريد حذف ${n} مقطع صوتي من المكتبة؟`
-          : `هل تريد حذف ${n} مقطع فيديو من المكتبة؟`,
+      isAudio
+        ? isFolders
+          ? `هل تريد إزالة ${n} مجلد صوتي من المكتبة؟`
+          : `هل تريد حذف ${n} مقطع صوتي من المكتبة؟`
+        : isFolders
+          ? `هل تريد نقل فيديوهات ${n} مجلد إلى سلة المهملات (تُحفظ لمدة 24 ساعة)؟`
+          : `هل تريد نقل ${n} مقطع فيديو إلى سلة المهملات (يُحفظ لمدة 24 ساعة)؟`,
     confirmDeleteBtn: 'حذف',
     detailsTitle: 'خصائص ومعلومات',
     detailName: 'الاسم',
@@ -807,9 +810,9 @@ const AR: Translations = {
   settings: {
     quickThemeToggle: 'تبديل المظهر سريعاً',
     heroTitle: 'مَدى — MADA',
-    heroSubtitle: 'الإصدار V1.0 • منظومة MIRVA',
+    heroSubtitle: 'الإصدار v2.4 • منظومة MIRVA',
     sectionTitle: 'الإعدادات',
-    versionBadge: 'V1.0',
+    versionBadge: 'v2.4',
     privacySummary:
       'تعمل جميع أدوات التشغيل والميكسر والمعالجة داخل جهازك بدون إنترنت. لا تُرفع ملفاتك إلى أي خادم خارجي.',
     privacyCardTitle: 'خصوصية محلية 100% — بدون حساب',
@@ -906,7 +909,7 @@ const AR: Translations = {
     aboutModal: {
       title: 'حول مَدى — MADA',
       subtitle: 'مشغّل وسائط واستوديو صوتي ضمن منظومة MIRVA / ميرفا',
-      versionRow: 'الإصدار الحالي: V1.0 (1.0.0)',
+      versionRow: 'الإصدار الحالي: v2.4 (2.4.0)',
       developerRow: 'التطوير: منظومة MIRVA • ميرفا',
       engineRow: 'المعالجة: محرك Web Audio DSP + جسر MediaStore المحلي',
       formatsTipTitle: 'التنسيقات والملفات المدعومة',
@@ -928,7 +931,7 @@ const AR: Translations = {
       installedPwaLabel: 'التطبيق مثبّت ويعمل بالوضع المستقل',
       checkUpdatesBtn: 'فحص التحديثات الآن',
       checkingUpdates: 'جارٍ فحص التحديثات...',
-      upToDateMessage: 'أنت تستخدم أحدث إصدار متاح (v1.0.0).',
+      upToDateMessage: 'أنت تستخدم أحدث إصدار متاح (v2.4).',
       iosHintTitle: 'طريقة التثبيت على Safari / iOS',
       iosHintBody: 'اضغط على زر المشاركة في Safari ثم اختر "إضافة إلى الشاشة الرئيسية".',
       desktopHintBody: 'اضغط على أيقونة التثبيت في شريط عنوان المتصفح لإضافة مَدى كتطبيق مستقل.',
@@ -941,7 +944,7 @@ const AR: Translations = {
         'خصوصية محلية 100% — لا سحابة ولا حسابات ولا أي تتبع.',
       ],
     },
-    footerVersionTitle: 'V1.0 مَدى • MADA',
+    footerVersionTitle: 'v2.4 مَدى • MADA',
     footerDescription:
       'من تطوير MIRVA (ميرفا) — مشغّل وسائط واستوديو صوتي محلي بالكامل بدون سحابة أو تتبع.',
     footerMirvaSignature: 'MIRVA • ميرفا',
@@ -956,6 +959,10 @@ const AR: Translations = {
     emptyTrashNowBtn: 'إفراغ السلة الآن',
     emptyTrashConfirmPrompt: 'هل أنت متأكد من حذف جميع الفيديوهات في سلة المهملات نهائياً؟ لا يمكن التراجع عن هذا الإجراء.',
     movedLastVideoToast: 'تم نقل آخر فيديو إلى سلة المهملات',
+    movedToTrashToast: (count: number) =>
+      count === 1
+        ? 'تم نقل الفيديو إلى سلة المهملات (24 ساعة)'
+        : `تم نقل ${count} فيديوهات إلى سلة المهملات (24 ساعة)`,
     restoredToast: 'تمت استعادة الفيديو إلى مجلده الأصلي',
     permanentlyDeletedToast: 'تم حذف الفيديو نهائياً',
     emptiedTrashToast: 'تم إفراغ سلة المهملات نهائياً',
@@ -1054,11 +1061,13 @@ const EN: Translations = {
     createAndMove: 'Create & Move',
     deleteConfirmTitle: 'Confirm Delete',
     deleteConfirmBody: (n, isFolders, isAudio) =>
-      isFolders
-        ? `Remove ${n} selected folder(s) and their items from your library?`
-        : isAudio
-          ? `Remove ${n} selected audio track(s) from your library?`
-          : `Remove ${n} selected video(s) from your library?`,
+      isAudio
+        ? isFolders
+          ? `Remove ${n} selected audio folder(s) from your library?`
+          : `Remove ${n} selected audio track(s) from your library?`
+        : isFolders
+          ? `Move videos from ${n} selected folder(s) to the 24-hour Recycle Bin?`
+          : `Move ${n} selected video(s) to the 24-hour Recycle Bin?`,
     confirmDeleteBtn: 'Delete',
     detailsTitle: 'Properties & Info',
     detailName: 'Name',
@@ -1298,9 +1307,9 @@ const EN: Translations = {
   settings: {
     quickThemeToggle: 'Quick Theme Toggle',
     heroTitle: 'مَدى — MADA',
-    heroSubtitle: 'Version V1.0 • MIRVA Ecosystem',
+    heroSubtitle: 'Version v2.4 • MIRVA Ecosystem',
     sectionTitle: 'Settings',
-    versionBadge: 'V1.0',
+    versionBadge: 'v2.4',
     privacySummary:
       'All playback, DSP mixing, and audio trimming run locally inside your device without internet. Your media files never leave your device.',
     privacyCardTitle: '100% Local Privacy — No Account Needed',
@@ -1397,7 +1406,7 @@ const EN: Translations = {
     aboutModal: {
       title: 'About مَدى — MADA',
       subtitle: 'Local Media Player & Audio DSP Studio in the MIRVA Ecosystem',
-      versionRow: 'Version: V1.0 (1.0.0)',
+      versionRow: 'Version: v2.4 (2.4.0)',
       developerRow: 'Developer: MIRVA • ميرفا',
       engineRow: 'Engine: Web Audio DSP + Native Android MediaStore Bridge',
       formatsTipTitle: 'Supported Formats & Lyrics',
@@ -1419,7 +1428,7 @@ const EN: Translations = {
       installedPwaLabel: 'Running in Standalone App Mode',
       checkUpdatesBtn: 'Check for Updates Now',
       checkingUpdates: 'Checking updates...',
-      upToDateMessage: 'You are on the latest available release (v1.0.0).',
+      upToDateMessage: 'You are on the latest available release (v2.4).',
       iosHintTitle: 'Install on Safari / iOS',
       iosHintBody: 'Tap Share in Safari, then choose "Add to Home Screen".',
       desktopHintBody: 'Use the browser address bar install icon to add MADA as a standalone desktop app.',
@@ -1432,7 +1441,7 @@ const EN: Translations = {
         '100% local privacy — zero cloud uploads, accounts, or tracking.',
       ],
     },
-    footerVersionTitle: 'V1.0 مَدى • MADA',
+    footerVersionTitle: 'v2.4 مَدى • MADA',
     footerDescription:
       'Developed by MIRVA (ميرفا) — 100% local media player and audio studio with zero cloud or tracking.',
     footerMirvaSignature: 'MIRVA • ميرفا',
@@ -1447,6 +1456,10 @@ const EN: Translations = {
     emptyTrashNowBtn: 'Empty Trash',
     emptyTrashConfirmPrompt: 'Permanently delete all videos in the Recycle Bin? This cannot be undone.',
     movedLastVideoToast: 'Moved last video to Recycle Bin',
+    movedToTrashToast: (count: number) =>
+      count === 1
+        ? 'Moved video to Recycle Bin (24h)'
+        : `Moved ${count} videos to Recycle Bin (24h)`,
     restoredToast: 'Video restored to its original folder',
     permanentlyDeletedToast: 'Video permanently deleted',
     emptiedTrashToast: 'Recycle Bin emptied',

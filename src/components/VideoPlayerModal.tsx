@@ -81,6 +81,7 @@ import {
 } from '../utils/playerControls';
 import { useMediaSession } from '../hooks/useMediaSession';
 import {
+  clearNativeMusicMediaSession,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
 } from '../native/mediaScanner';
@@ -479,6 +480,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
 
     setOrientationMode('landscape');
+    void clearNativeMusicMediaSession();
     void setNativeImmersiveMode(true);
     void setNativeScreenOrientation('landscape');
 
@@ -1668,7 +1670,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <div
             data-testid="player-boost-pill"
             dir="ltr"
-            className="pointer-events-none absolute z-30 px-2.5 py-1 rounded-full bg-[rgba(115,115,122,0.60)] dark:bg-[rgba(36,36,40,0.60)] backdrop-blur-[8px] border border-white/[0.14] text-[rgba(255,255,255,0.88)] text-xs font-semibold tabular-nums tracking-tight leading-none transition-all duration-150"
+            className="pointer-events-none absolute z-30 px-2.5 py-1 rounded-full bg-[rgba(115,115,122,0.60)] dark:bg-[rgba(36,36,40,0.60)] backdrop-blur-[8px] border border-white/[0.14] text-[rgba(255,255,255,0.88)] text-xs font-semibold tabular-nums tracking-tight leading-none transition-all duration-150 mada-badge-enter"
             style={{
               top: 'max(1rem, env(safe-area-inset-top))',
               left: 'max(1rem, env(safe-area-inset-left))',
@@ -1962,13 +1964,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               onChangeDrawerSubModal?.('none');
               onChangePopover('none');
             }}
-            className="fixed inset-0 z-40 bg-black/35"
+            className="fixed inset-0 z-40 bg-black/35 mada-sheet-backdrop"
           />
           <aside
             data-testid="mx-more-drawer"
             role="dialog"
             aria-label={t.player.drawerTitle}
-            className="fixed inset-y-0 right-0 z-50 w-[300px] sm:w-[340px] bg-black/80 backdrop-blur-xl border-l border-white/10 p-5 flex flex-col justify-between text-white overflow-y-auto shadow-2xl"
+            className="fixed inset-y-0 right-0 z-50 w-[300px] sm:w-[340px] bg-black/80 backdrop-blur-xl border-l border-white/10 p-5 flex flex-col justify-between text-white overflow-y-auto mada-scroll-container shadow-2xl mada-drawer-enter"
           >
             {/* Top Header & Circular 4-Column Icon Grid */}
             <div className="space-y-5">
@@ -2781,7 +2783,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       {!isLocked && drawerSubModal !== 'none' && (
         <div
           data-testid={`player-submodal-${drawerSubModal}`}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm mada-sheet-backdrop"
           onClick={() => {
             if (drawerSubModal === 'delete_next') {
               handleCancelDeleteNext();
@@ -2792,7 +2794,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[82vh] overflow-y-auto mada-scroll-container rounded-2xl bg-zinc-950/95 border border-white/15 p-5 space-y-4 text-white shadow-2xl"
+            className="w-full max-w-md max-h-[82vh] overflow-y-auto mada-scroll-container rounded-2xl bg-zinc-950/95 border border-white/15 p-5 space-y-4 text-white shadow-2xl mada-dialog-enter"
           >
             {/* 0. Delete & Next Confirmation Dialog */}
             {drawerSubModal === 'delete_next' && (

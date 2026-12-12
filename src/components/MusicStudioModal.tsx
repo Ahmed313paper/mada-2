@@ -47,6 +47,7 @@ import {
   parseSubtitleOrLyricsFile,
 } from '../utils/subtitleParser';
 import { isDspModified } from '../utils/musicPlayback';
+import { useAudioPlaybackTime } from '../utils/playbackTimeBus';
 import { AudioArtwork } from './AudioArtwork';
 import { MarqueeText } from './MarqueeText';
 import { MirvaSheet } from './MirvaSheet';
@@ -105,13 +106,13 @@ interface MusicStudioModalProps {
   onCreatePlaylistAndAdd: (playlistName: string, itemIds: string[]) => void;
 }
 
-export const MusicStudioModal: React.FC<MusicStudioModalProps> = ({
+export const MusicStudioModal: React.FC<MusicStudioModalProps> = React.memo(({
   open,
   track,
   queueTracks,
   isPlaying,
-  positionSec,
-  durationSec,
+  positionSec: initialPositionSec,
+  durationSec: initialDurationSec,
   playbackRate,
   isFavorite,
   shuffleEnabled,
@@ -147,6 +148,12 @@ export const MusicStudioModal: React.FC<MusicStudioModalProps> = ({
   onCreatePlaylistAndAdd,
 }) => {
   const t = getTranslations(language);
+  const { positionSec, durationSec } = useAudioPlaybackTime(
+    open,
+    track?.id,
+    initialPositionSec,
+    initialDurationSec
+  );
   const [viewMode, setViewMode] = useState<NowPlayingViewMode>('song');
   const [lyricsCues, setLyricsCues] = useState<SubtitleCue[]>([]);
   const lyricsInputRef = useRef<HTMLInputElement | null>(null);
@@ -1283,4 +1290,4 @@ export const MusicStudioModal: React.FC<MusicStudioModalProps> = ({
       />
     </div>
   );
-};
+});

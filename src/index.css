@@ -175,6 +175,122 @@ textarea {
   animation: mada-eq-bar 0.85s ease-in-out 0.35s infinite;
 }
 
+/* Fluid GPU-Accelerated Transitions (cubic-bezier(0.22, 1, 0.36, 1)) */
+@keyframes mada-tab-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mada-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mada-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mada-drawer-right-in {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mada-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mada-miniplayer-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mada-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.mada-tab-enter {
+  animation: mada-tab-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.mada-sheet-backdrop {
+  animation: mada-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.mada-sheet-panel {
+  animation: mada-sheet-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.mada-drawer-enter {
+  animation: mada-drawer-right-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.mada-dialog-enter {
+  animation: mada-dialog-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.mada-miniplayer-enter {
+  animation: mada-miniplayer-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.mada-badge-enter {
+  animation: mada-badge-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* Zero-lag long media list rendering */
+.mada-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

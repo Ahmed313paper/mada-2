@@ -38,9 +38,11 @@ jobs:
             npx cap add android
           fi
 
-      - name: Enable Kotlin support in Android Gradle
+      - name: Enable Kotlin support, MediaSession dependency, and v2.4 versioning in Android Gradle
         run: |
           python3 - <<'PY'
+          import re
+
           root_gradle = "android/build.gradle"
           with open(root_gradle, "r", encoding="utf-8") as fh:
               root_src = fh.read()
@@ -62,6 +64,8 @@ jobs:
                   "apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",
                   1,
               )
+          app_src = re.sub(r"versionCode\s+\d+", "versionCode 24", app_src, count=1)
+          app_src = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.4"', app_src, count=1)
           if "kotlinOptions" not in app_src:
               app_src = app_src.replace(
                   "    buildTypes {",
@@ -81,15 +85,22 @@ jobs:
                   "dependencies {\n    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.25'",
                   1,
               )
+          if "androidx.media:media" not in app_src:
+              app_src = app_src.replace(
+                  "dependencies {",
+                  "dependencies {\n    implementation 'androidx.media:media:1.7.0'",
+                  1,
+              )
           with open(app_gradle, "w", encoding="utf-8") as fh:
               fh.write(app_src)
-          print("Configured Kotlin 1.9.25 + Java 17 Gradle options")
+          print("Configured Kotlin 1.9.25, Java 17, androidx.media:media:1.7.0, and version 2.4 (code 24)")
           PY
 
-      - name: Copy MadaMediaStorePlugin and register in MainActivity
+      - name: Copy MadaMediaStorePlugin & MadaAudioService and register in MainActivity
         run: |
           mkdir -p android/app/src/main/java/com/mirva/mada
           cp android-plugin/MadaMediaStorePlugin.kt android/app/src/main/java/com/mirva/mada/MadaMediaStorePlugin.kt
+          cp android-plugin/MadaAudioService.kt android/app/src/main/java/com/mirva/mada/MadaAudioService.kt
 
           python3 - <<'PY'
           import os
@@ -211,6 +222,7 @@ jobs:
               ("android.permission.WRITE_EXTERNAL_STORAGE", "32"),
               ("android.permission.FOREGROUND_SERVICE", None),
               ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None),
+              ("android.permission.POST_NOTIFICATIONS", None),
           ]
 
           name_attr = f"{{{ANDROID_NS}}}name"
@@ -237,10 +249,19 @@ jobs:
           app_elem = root.find("application")
           if app_elem is not None:
               app_elem.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")
+              has_audio_service = any(
+                  s.attrib.get(name_attr) == "com.mirva.mada.MadaAudioService"
+                  for s in app_elem.findall("service")
+              )
+              if not has_audio_service:
+                  service_elem = ET.SubElement(app_elem, "service")
+                  service_elem.set(name_attr, "com.mirva.mada.MadaAudioService")
+                  service_elem.set(f"{{{ANDROID_NS}}}exported", "false")
+                  service_elem.set(f"{{{ANDROID_NS}}}foregroundServiceType", "mediaPlayback")
 
           ET.indent(tree, space="    ")
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          print("Updated AndroidManifest.xml permissions cleanly")
+          print("Updated AndroidManifest.xml permissions and MadaAudioService cleanly")
           PY
 
       - name: Generate MADA launcher icons from public/icon-512.png

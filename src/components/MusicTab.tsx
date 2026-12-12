@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownUp,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Edit3,
   Folder,
-  FolderSearch,
   Heart,
   Info,
   ListMusic,
@@ -98,11 +96,11 @@ interface MusicTabProps {
   onAddToExistingPlaylist: (playlistId: string, itemIds: string[]) => void;
   onCreatePlaylistAndAdd: (playlistName: string, itemIds: string[]) => void;
   onCreateEmptyPlaylist: (playlistName: string) => void;
-  onOpenSortModal: () => void;
+  onOpenSortModal?: () => void;
   onOpenImportModal: () => void;
 }
 
-export const MusicTab: React.FC<MusicTabProps> = ({
+export const MusicTab: React.FC<MusicTabProps> = React.memo(({
   tracks,
   activeTrackId,
   isPlaying,
@@ -129,7 +127,6 @@ export const MusicTab: React.FC<MusicTabProps> = ({
   onAddToExistingPlaylist,
   onCreatePlaylistAndAdd,
   onCreateEmptyPlaylist,
-  onOpenSortModal,
   onOpenImportModal,
 }) => {
   const t = getTranslations(language);
@@ -415,7 +412,7 @@ export const MusicTab: React.FC<MusicTabProps> = ({
         onTouchEnd={handlePointerRelease}
         onPointerCancel={handlePointerCancel}
         onContextMenu={(e) => handleContextMenu(e, track.id, 'audio')}
-        className={`px-4 py-2.5 flex items-center gap-3 transition-colors ${
+        className={`mada-list-item px-4 py-2.5 flex items-center gap-3 transition-colors ${
           isSelected
             ? emeraldHaloClass
             : isCurrent
@@ -540,7 +537,7 @@ export const MusicTab: React.FC<MusicTabProps> = ({
         })}
       </div>
 
-      {/* Compact Utility Row: Count + Sort + Import on Start, Play + Shuffle Pills on End */}
+      {/* Compact Utility Row: Track Count on Start, Play + Shuffle Pills on End (Sort & Scan live cleanly in top header) */}
       {allAudio.length > 0 && (
         <div
           data-testid="music-utility-row"
@@ -553,26 +550,6 @@ export const MusicTab: React.FC<MusicTabProps> = ({
             >
               {t.music.tracksCount(utilityTracks.length)}
             </span>
-
-            <button
-              type="button"
-              data-testid="btn-music-sort"
-              aria-label={t.headerActions.sort}
-              onClick={onOpenSortModal}
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[var(--mada-muted)] hover:text-[#10B981] hover:bg-slate-900/5 dark:hover:bg-white/5 transition-colors"
-            >
-              <ArrowDownUp className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              data-testid="btn-music-scan"
-              aria-label={t.headerActions.scanImport}
-              onClick={onOpenImportModal}
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[var(--mada-muted)] hover:text-[#10B981] hover:bg-slate-900/5 dark:hover:bg-white/5 transition-colors"
-            >
-              <FolderSearch className="w-4 h-4" />
-            </button>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -646,8 +623,8 @@ export const MusicTab: React.FC<MusicTabProps> = ({
                 key={group.id}
                 className={
                   isFolderSelected
-                    ? `my-1.5 ${emeraldHaloClass}`
-                    : 'border-b border-[var(--mada-divider)]'
+                    ? `mada-list-item my-1.5 ${emeraldHaloClass}`
+                    : 'mada-list-item border-b border-[var(--mada-divider)]'
                 }
               >
                 <div
@@ -1074,4 +1051,4 @@ export const MusicTab: React.FC<MusicTabProps> = ({
       />
     </section>
   );
-};
+});

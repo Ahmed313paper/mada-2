@@ -11,7 +11,7 @@ interface VideoThumbnailProps {
   video: MediaItem;
 }
 
-export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({ video }) => {
+export const VideoThumbnail: React.FC<VideoThumbnailProps> = React.memo(({ video }) => {
   const [thumbSrc, setThumbSrc] = useState<string | null>(() => {
     if (video.thumbnailUri) return video.thumbnailUri;
     const cached = getCachedVideoThumbnail(video.uri);
@@ -82,7 +82,7 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({ video }) => {
       )}
 
       <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-        <span className="w-7 h-7 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center border border-white/20">
+        <span className="w-7 h-7 rounded-full bg-black/60 flex items-center justify-center border border-white/20">
           <Play className="w-3 h-3 fill-white text-white" />
         </span>
       </div>
@@ -92,4 +92,4 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({ video }) => {
       </span>
     </div>
   );
-};
+});

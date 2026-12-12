@@ -22,14 +22,14 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm p-0 md:p-4"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm p-0 md:p-4 mada-sheet-backdrop"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div
-        className={`w-full ${maxWidthClass} mada-card rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col`}
+        className={`w-full ${maxWidthClass} mada-card rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col mada-sheet-panel`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="md:hidden pt-3 pb-1 flex justify-center">

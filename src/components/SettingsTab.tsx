@@ -80,7 +80,7 @@ interface SettingsTabProps {
 const BOOST_SPEEDS: LongPressBoostSpeed[] = [1.5, 2.0, 2.5, 3.0];
 const SKIP_INTERVALS: DoubleTapSeekSec[] = [5, 10, 15, 30];
 
-export const SettingsTab: React.FC<SettingsTabProps> = ({
+export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
   theme,
   language,
   gestureSettings,
@@ -443,7 +443,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             testId: 'row-about-app',
             icon: <Info className="w-4 h-4" />,
             title: t.settings.rows.aboutApp,
-            valueText: '1.0.0',
+            valueText: 'v2.4',
             onClick: () => onSetActiveSheet('about'),
           })}
         </div>
@@ -924,4 +924,4 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       />
     </section>
   );
-};
+});

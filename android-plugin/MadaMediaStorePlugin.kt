@@ -2,6 +2,7 @@ package com.mirva.mada
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -50,6 +51,12 @@ import java.io.FileOutputStream
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             ]
+        ),
+        Permission(
+            alias = "notifications",
+            strings = [
+                Manifest.permission.POST_NOTIFICATIONS
+            ]
         )
     ]
 )
@@ -57,6 +64,136 @@ class MadaMediaStorePlugin : Plugin() {
 
     companion object {
         private const val MIN_DURATION_MS = 100L // 0.1 seconds up to multi-hour files
+    }
+
+    override fun load() {
+        super.load()
+        bindAudioServiceCallbacks()
+    }
+
+    override fun handleOnDestroy() {
+        MadaAudioService.transportListener = null
+        super.handleOnDestroy()
+    }
+
+    private fun bindAudioServiceCallbacks() {
+        MadaAudioService.transportListener = { action, seekPositionMs ->
+            val data = JSObject()
+            data.put("action", action)
+            if (seekPositionMs != null) {
+                data.put("positionMs", seekPositionMs)
+            }
+            notifyListeners("musicMediaAction", data)
+        }
+    }
+
+    @PluginMethod
+    fun requestNotificationPermission(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val res = JSObject()
+            res.put("granted", true)
+            call.resolve(res)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val res = JSObject()
+            res.put("granted", true)
+            call.resolve(res)
+            return
+        }
+        requestPermissionForAlias("notifications", call, "notificationPermissionCallback")
+    }
+
+    @PermissionCallback
+    private fun notificationPermissionCallback(call: PluginCall) {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        val res = JSObject()
+        res.put("granted", granted)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun updateMusicMediaSession(call: PluginCall) {
+        bindAudioServiceCallbacks()
+
+        val title = call.getString("title") ?: "MADA"
+        val artist = call.getString("artist") ?: "MIRVA"
+        val album = call.getString("album") ?: "MADA"
+        val durationMs = call.getDouble("durationMs")?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val positionMs = call.getDouble("positionMs")?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val isPlaying = call.getBoolean("isPlaying") ?: false
+        val speed = call.getDouble("speed")?.toFloat() ?: 1.0f
+        val artworkPath = call.getString("artworkPath") ?: ""
+        val hasNext = call.getBoolean("hasNext") ?: true
+        val hasPrev = call.getBoolean("hasPrev") ?: true
+
+        val intent = Intent(context, MadaAudioService::class.java).apply {
+            action = MadaAudioService.ACTION_UPDATE
+            putExtra(MadaAudioService.EXTRA_TITLE, title)
+            putExtra(MadaAudioService.EXTRA_ARTIST, artist)
+            putExtra(MadaAudioService.EXTRA_ALBUM, album)
+            putExtra(MadaAudioService.EXTRA_DURATION_MS, durationMs)
+            putExtra(MadaAudioService.EXTRA_POSITION_MS, positionMs)
+            putExtra(MadaAudioService.EXTRA_IS_PLAYING, isPlaying)
+            putExtra(MadaAudioService.EXTRA_SPEED, speed)
+            putExtra(MadaAudioService.EXTRA_ARTWORK_PATH, artworkPath)
+            putExtra(MadaAudioService.EXTRA_HAS_NEXT, hasNext)
+            putExtra(MadaAudioService.EXTRA_HAS_PREV, hasPrev)
+        }
+
+        try {
+            if (isPlaying || !MadaAudioService.isServiceRunning) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.startService(intent)
+            }
+            val res = JSObject()
+            res.put("active", true)
+            call.resolve(res)
+        } catch (ex: Exception) {
+            try {
+                context.startService(intent)
+                val res = JSObject()
+                res.put("active", true)
+                call.resolve(res)
+            } catch (_: Exception) {
+                val res = JSObject()
+                res.put("active", false)
+                res.put("error", ex.localizedMessage ?: "Unable to start audio service")
+                call.resolve(res)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun clearMusicMediaSession(call: PluginCall) {
+        try {
+            if (MadaAudioService.isServiceRunning) {
+                val intent = Intent(context, MadaAudioService::class.java).apply {
+                    action = MadaAudioService.ACTION_CLEAR
+                }
+                context.startService(intent)
+            } else {
+                context.stopService(Intent(context, MadaAudioService::class.java))
+            }
+        } catch (_: Exception) {
+            try {
+                context.stopService(Intent(context, MadaAudioService::class.java))
+            } catch (_: Exception) {
+                // Ignore service stop errors
+            }
+        }
+        val res = JSObject()
+        res.put("cleared", true)
+        call.resolve(res)
     }
 
     @PluginMethod
@@ -216,6 +353,10 @@ class MadaMediaStorePlugin : Plugin() {
                     val artworkUri = extractAudioArtworkUri(mediaId, filePath, parsedContentUri)
                     if (!artworkUri.isNullOrBlank()) {
                         obj.put("artworkUri", artworkUri)
+                        val artPath = Uri.parse(artworkUri).path
+                        if (!artPath.isNullOrBlank()) {
+                            obj.put("artworkFilePath", artPath)
+                        }
                     }
                 }
 

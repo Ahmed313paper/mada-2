@@ -114,7 +114,7 @@ interface VideoTabProps {
   onOpenStreamModal: () => void;
 }
 
-export const VideoTab: React.FC<VideoTabProps> = ({
+export const VideoTab: React.FC<VideoTabProps> = React.memo(({
   folders,
   allMediaItems,
   pinnedMap,
@@ -706,7 +706,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
 
     return (
       <section
-        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        key={`folder-${selectedFolder.folderPath}`}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden mada-tab-enter"
         aria-label={selectedFolder.folderName}
       >
         <SmartRightScrollbar
@@ -766,7 +767,7 @@ export const VideoTab: React.FC<VideoTabProps> = ({
                     onTouchEnd={handleCardRelease}
                     onPointerCancel={handleCardPointerCancel}
                     onContextMenu={(e) => handleCardContextMenu(e, video.id, 'video')}
-                    className={`mada-card rounded-2xl p-3 flex items-center gap-2.5 transition-all duration-150 relative group ${
+                    className={`mada-list-item mada-card rounded-2xl p-3 flex items-center gap-2.5 transition-all duration-150 relative group ${
                       isSelected
                         ? emeraldHaloClass
                         : isLastWatched
@@ -902,7 +903,7 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         onTouchEnd={handleCardRelease}
         onPointerCancel={handleCardPointerCancel}
         onContextMenu={(e) => handleCardContextMenu(e, folder.folderPath, 'folder')}
-        className={`mada-card rounded-2xl p-3.5 transition-all duration-150 flex items-center gap-3 relative group ${
+        className={`mada-list-item mada-card rounded-2xl p-3.5 transition-all duration-150 flex items-center gap-3 relative group ${
           isSelected ? emeraldHaloClass : 'hover:border-emerald-500/40'
         }`}
       >
@@ -991,7 +992,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
 
   return (
     <section
-      className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      key="video-root-folders"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden mada-tab-enter"
       aria-label={t.video.foldersTitle}
     >
       <SmartRightScrollbar
@@ -1084,4 +1086,4 @@ export const VideoTab: React.FC<VideoTabProps> = ({
       {renderModals()}
     </section>
   );
-};
+});
