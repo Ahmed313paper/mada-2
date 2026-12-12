@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -62,6 +62,9 @@ interface SettingsTabProps {
   trashItems: TrashedMediaItem[];
   activeSubPage: SettingsSubPage;
   activeSheet: SettingsSheetKind;
+  allFilesAccessGranted?: boolean;
+  onRequestAllFilesAccess?: () => Promise<boolean> | void;
+  onRefreshAllFilesAccess?: () => Promise<void> | void;
   onSelectSubPage: (page: SettingsSubPage) => void;
   onSetActiveSheet: (sheet: SettingsSheetKind) => void;
   onRestoreTrashItem: (entry: TrashedMediaItem) => Promise<void> | void;
@@ -89,6 +92,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
     trashItems,
     activeSubPage,
     activeSheet,
+    allFilesAccessGranted = true,
+    onRequestAllFilesAccess,
+    onRefreshAllFilesAccess,
     onSelectSubPage,
     onSetActiveSheet,
     onRestoreTrashItem,
@@ -110,6 +116,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
     const [folderFilterExpanded, setFolderFilterExpanded] = useState(false);
     const [backupStatus, setBackupStatus] = useState<{ ok: boolean; msg: string } | null>(null);
     const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
+    useEffect(() => {
+      if (activeSubPage !== 'data' || !onRefreshAllFilesAccess) return;
+      void onRefreshAllFilesAccess();
+      const handleRefresh = () => {
+        if (document.visibilityState === 'visible') {
+          void onRefreshAllFilesAccess();
+        }
+      };
+      window.addEventListener('focus', handleRefresh);
+      document.addEventListener('visibilitychange', handleRefresh);
+      return () => {
+        window.removeEventListener('focus', handleRefresh);
+        document.removeEventListener('visibilitychange', handleRefresh);
+      };
+    }, [activeSubPage, onRefreshAllFilesAccess]);
 
     const stats = useMemo(() => computeLocalLibraryStats(mediaItems), [mediaItems]);
     const trashStats = useMemo(() => computeTrashStats(trashItems), [trashItems]);
@@ -714,7 +736,57 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
             </div>
           </div>
 
-          {/* 1. Rescan Device Storage */}
+          {/* 1. All-Files Access Permission Status Row (Zero-Popup Direct Trash) */}
+          <div className="mada-card rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              data-testid="row-all-files-permission"
+              onClick={() => {
+                if (!allFilesAccessGranted) {
+                  void onRequestAllFilesAccess?.();
+                } else {
+                  void onRefreshAllFilesAccess?.();
+                }
+              }}
+              className="w-full min-h-[64px] px-4 py-4 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] active:bg-emerald-500/[0.1] transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    allFilesAccessGranted
+                      ? 'bg-emerald-500/15 text-emerald-500'
+                      : 'bg-amber-500/15 text-amber-400'
+                  }`}
+                >
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-bold text-[var(--mada-text)]">
+                    {t.settings.rows.allFilesPermission}
+                  </p>
+                  <p
+                    className={`text-[11px] font-semibold leading-snug ${
+                      allFilesAccessGranted ? 'text-emerald-500' : 'text-amber-400'
+                    }`}
+                  >
+                    {allFilesAccessGranted
+                      ? t.settings.values.allFilesEnabled
+                      : t.settings.values.allFilesDisabled}
+                  </p>
+                </div>
+              </div>
+
+              {allFilesAccessGranted ? (
+                <span className="w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                  <Check className="w-4 h-4 stroke-[2.75]" />
+                </span>
+              ) : (
+                <ChevronIcon className="w-4 h-4 text-amber-400 shrink-0" />
+              )}
+            </button>
+          </div>
+
+          {/* 2. Rescan Device Storage */}
           <div className="mada-card rounded-2xl overflow-hidden">
             <button
               type="button"

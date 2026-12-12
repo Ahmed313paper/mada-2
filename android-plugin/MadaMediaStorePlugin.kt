@@ -923,16 +923,39 @@ class MadaMediaStorePlugin : Plugin() {
         val rawFilePath = (call.getString("filePath") ?: "").trim()
         val rawUri = (call.getString("uri") ?: "").trim()
         val rawContentUri = (call.getString("contentUri") ?: "").trim()
-        val sourceFile = resolveSourceFile(rawFilePath.ifEmpty { null }, rawUri.ifEmpty { null })
-        val originalPath = sourceFile?.absolutePath ?: rawFilePath
+        val originalFile = resolveSourceFile(rawFilePath.ifEmpty { null }, rawUri.ifEmpty { null })
+        val originalPath = originalFile?.absolutePath ?: rawFilePath
         val mediaContentUri = resolveMediaContentUri(rawContentUri, originalPath, rawUri)
 
-        if ((sourceFile == null || !sourceFile.exists()) && mediaContentUri == null) {
+        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+
+        // When All-Files Access is not yet enabled on Android 11+, NEVER launch MediaStore.createDeleteRequest.
+        // Return needsAllFilesPermission = true so the UI guides the user once to grant MANAGE_EXTERNAL_STORAGE.
+        if (!hasAllFiles) {
+            val needPerm = JSObject()
+            needPerm.put("moved", false)
+            needPerm.put("deletedFromDevice", false)
+            needPerm.put("needsAllFilesPermission", true)
+            needPerm.put("mode", "metadata-hide")
+            needPerm.put("originalPath", originalPath)
+            needPerm.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
+            needPerm.put("stagedPath", "")
+            needPerm.put("trashPath", "")
+            needPerm.put("uri", rawUri)
+            call.resolve(needPerm)
+            return
+        }
+
+        if (originalFile == null || !originalFile.exists()) {
             val fallback = JSObject()
             fallback.put("moved", false)
+            fallback.put("deletedFromDevice", false)
+            fallback.put("needsAllFilesPermission", false)
             fallback.put("mode", "metadata-hide")
             fallback.put("originalPath", originalPath)
-            fallback.put("contentUri", rawContentUri)
+            fallback.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
+            fallback.put("stagedPath", "")
             fallback.put("trashPath", "")
             fallback.put("uri", rawUri)
             call.resolve(fallback)
@@ -944,267 +967,105 @@ class MadaMediaStorePlugin : Plugin() {
         if (!trashDir.exists()) {
             trashDir.mkdirs()
         }
-        try {
+        runCatching {
             val nomedia = File(trashDir, ".nomedia")
             if (!nomedia.exists()) {
                 nomedia.createNewFile()
             }
-        } catch (_: Exception) {
-            // Best-effort .nomedia marker
         }
 
         val rawDisplayName = (call.getString("displayName") ?: "").trim()
         val baseName = when {
             rawDisplayName.isNotEmpty() -> rawDisplayName
-            sourceFile != null -> sourceFile.name
+            originalFile.name.isNotEmpty() -> originalFile.name
             originalPath.isNotEmpty() -> File(originalPath).name
             else -> "video_${System.currentTimeMillis()}.mp4"
         }.replace(Regex("[\\\\/:*?\"<>|]+"), "_")
 
         val stagedFile = uniqueTargetFile(trashDir, "${UUID.randomUUID()}_$baseName")
-        val expectedSize = sourceFile?.takeIf { it.exists() }?.length() ?: queryContentSize(mediaContentUri)
+        val originalSize = originalFile.length()
 
-        // FAST PATH (Zero-Popup Atomic Move): When MANAGE_EXTERNAL_STORAGE is granted (or API < 30),
-        // move the video directly into mada_trash and purge its public MediaStore row silently.
-        val hasAllFilesAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-            Environment.isExternalStorageManager()
-
-        if (hasAllFilesAccess && sourceFile != null && sourceFile.exists()) {
-            var movedSilently = false
-            try {
-                if (sourceFile.renameTo(stagedFile) && stagedFile.exists() && stagedFile.length() > 0L) {
-                    movedSilently = true
-                } else {
-                    // Cross-volume fallback: verified stream copy + direct original delete
-                    copyFileStream(sourceFile, stagedFile)
-                    val verified = stagedFile.exists() &&
-                        stagedFile.length() > 0L &&
-                        (expectedSize <= 0L || stagedFile.length() == expectedSize)
-                    if (verified) {
-                        val deletedOriginal = sourceFile.delete() || !sourceFile.exists()
-                        if (deletedOriginal) {
-                            movedSilently = true
-                        } else {
-                            stagedFile.delete()
-                        }
-                    } else if (stagedFile.exists()) {
-                        stagedFile.delete()
-                    }
-                }
-            } catch (_: Exception) {
-                try {
-                    if (stagedFile.exists() && sourceFile.exists()) {
-                        stagedFile.delete()
-                    }
-                } catch (_: Exception) {
-                    // Ignore cleanup errors
-                }
-                movedSilently = false
-            }
-
-            if (movedSilently) {
-                if (mediaContentUri != null) {
-                    try {
-                        context.contentResolver.delete(mediaContentUri, null, null)
-                    } catch (_: Exception) {
-                        // Best-effort MediaStore row removal
-                    }
-                }
-                if (originalPath.isNotEmpty()) {
-                    try {
-                        val selection = "${MediaStore.MediaColumns.DATA} = ?"
-                        context.contentResolver.delete(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            selection,
-                            arrayOf(originalPath)
-                        )
-                    } catch (_: Exception) {
-                        // Best-effort MediaStore cleanup by path
-                    }
-                }
-                val parentPath = if (originalPath.isNotEmpty()) File(originalPath).parent else null
-                val pathsToScan = if (!parentPath.isNullOrBlank()) {
-                    arrayOf(originalPath, parentPath)
-                } else if (originalPath.isNotEmpty()) {
-                    arrayOf(originalPath)
-                } else {
-                    emptyArray()
-                }
-                scanMediaPaths(pathsToScan)
-
-                val result = JSObject()
-                result.put("moved", true)
-                result.put("mode", "staged")
-                result.put("originalPath", originalPath)
-                result.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
-                result.put("trashPath", stagedFile.absolutePath)
-                result.put("uri", Uri.fromFile(stagedFile).toString())
-                call.resolve(result)
-                return
-            }
-        }
-
-        // FALLBACK PATH (Scoped Storage when MANAGE_EXTERNAL_STORAGE is refused):
-        // 1. Copy original video privately into mada_trash and verify exact byte size before touching public file
-        val copiedOk = try {
-            if (sourceFile != null && sourceFile.exists() && sourceFile.canRead()) {
-                copyFileStream(sourceFile, stagedFile)
-                true
-            } else if (mediaContentUri != null) {
-                copyContentUriToFile(mediaContentUri, stagedFile)
+        // Filesystem-first atomic move (zero system delete dialog):
+        // 1. Try instant renameTo() on the same storage volume.
+        // 2. If cross-volume (e.g. SD card -> internal), stream-copy, verify exact byte size, then delete originalFile.
+        var movedToTrash = false
+        try {
+            if (originalFile.renameTo(stagedFile) && stagedFile.exists() && stagedFile.length() > 0L) {
+                movedToTrash = !originalFile.exists()
             } else {
-                false
+                copyFileStream(originalFile, stagedFile)
+                val verified = stagedFile.exists() &&
+                    stagedFile.length() > 0L &&
+                    (originalSize <= 0L || stagedFile.length() == originalSize)
+                if (verified) {
+                    originalFile.delete()
+                    if (!originalFile.exists()) {
+                        movedToTrash = true
+                    } else {
+                        stagedFile.delete()
+                    }
+                } else if (stagedFile.exists()) {
+                    stagedFile.delete()
+                }
             }
         } catch (_: Exception) {
-            false
+            runCatching {
+                if (stagedFile.exists() && originalFile.exists()) {
+                    stagedFile.delete()
+                }
+            }
+            movedToTrash = false
         }
 
-        val verifiedCopy = copiedOk &&
-            stagedFile.exists() &&
-            stagedFile.length() > 0L &&
-            (expectedSize <= 0L || stagedFile.length() == expectedSize)
-
-        if (!verifiedCopy) {
-            try {
-                if (stagedFile.exists()) stagedFile.delete()
-            } catch (_: Exception) {
-                // Ignore cleanup errors
+        if (!movedToTrash || originalFile.exists()) {
+            runCatching {
+                if (stagedFile.exists() && originalFile.exists()) {
+                    stagedFile.delete()
+                }
             }
-            call.reject("Failed to copy and verify video in private Recycle Bin")
+            call.reject("Unable to move video directly to Recycle Bin")
             return
         }
 
-        // 2. Immediately delete the original video from public device storage & MediaStore
-        var recoverableEx: RecoverableSecurityException? = null
-        try {
-            if (sourceFile != null && sourceFile.exists()) {
-                sourceFile.delete()
-            }
-        } catch (_: Exception) {
-            // Direct File.delete() may fail on Android 11+ Scoped Storage
-        }
+        // Remove stale MediaStore index row silently — NEVER launch MediaStore.createDeleteRequest
+        val pathsToScan = listOfNotNull(
+            originalPath.takeIf { it.isNotBlank() },
+            originalFile.parent?.takeIf { it.isNotBlank() }
+        ).toTypedArray()
+        scanMediaPaths(pathsToScan)
 
         if (mediaContentUri != null) {
-            try {
+            runCatching {
                 context.contentResolver.delete(mediaContentUri, null, null)
-            } catch (ex: SecurityException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ex is RecoverableSecurityException) {
-                    recoverableEx = ex
-                }
-            } catch (_: Exception) {
-                // Fall through to existence verification
             }
         }
-
-        val stillExistsOnDisk = sourceFile != null && sourceFile.exists()
-        val stillInMediaStore = mediaContentUri != null && mediaUriExists(mediaContentUri)
-
-        if (!stillExistsOnDisk && !stillInMediaStore) {
-            val parentPath = if (originalPath.isNotEmpty()) File(originalPath).parent else null
-            val pathsToScan = if (!parentPath.isNullOrBlank()) {
-                arrayOf(originalPath, parentPath)
-            } else if (originalPath.isNotEmpty()) {
-                arrayOf(originalPath)
-            } else {
-                emptyArray()
-            }
-            scanMediaPaths(pathsToScan)
-
-            val result = JSObject()
-            result.put("moved", true)
-            result.put("mode", "staged")
-            result.put("originalPath", originalPath)
-            result.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
-            result.put("trashPath", stagedFile.absolutePath)
-            result.put("uri", Uri.fromFile(stagedFile).toString())
-            call.resolve(result)
-            return
-        }
-
-        // 3. Android 11+ (API 30+) Scoped Storage: request system delete confirmation via MediaStore.createDeleteRequest
-        val targetActivity = activity
-        if (mediaContentUri != null && targetActivity != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    val deleteIntent = MediaStore.createDeleteRequest(
-                        context.contentResolver,
-                        listOf(mediaContentUri)
-                    )
-                    pendingTrashDelete = PendingTrashDelete(
-                        call = call,
-                        stagedFile = stagedFile,
-                        originalPath = originalPath,
-                        contentUri = mediaContentUri,
-                        retryContentDeleteAfterGrant = false
-                    )
-                    targetActivity.runOnUiThread {
-                        try {
-                            targetActivity.startIntentSenderForResult(
-                                deleteIntent.intentSender,
-                                REQUEST_CODE_TRASH_DELETE,
-                                null,
-                                0,
-                                0,
-                                0
-                            )
-                        } catch (ex: Exception) {
-                            pendingTrashDelete = null
-                            if (stagedFile.exists()) stagedFile.delete()
-                            call.reject("Unable to launch Android delete dialog: ${ex.localizedMessage}", ex)
-                        }
-                    }
-                    return
-                } catch (_: Exception) {
-                    // Fall through to cleanup
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recoverableEx != null) {
-                val intentSender = recoverableEx.userAction.actionIntent.intentSender
-                pendingTrashDelete = PendingTrashDelete(
-                    call = call,
-                    stagedFile = stagedFile,
-                    originalPath = originalPath,
-                    contentUri = mediaContentUri,
-                    retryContentDeleteAfterGrant = true
+        if (originalPath.isNotEmpty()) {
+            runCatching {
+                val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                context.contentResolver.delete(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    selection,
+                    arrayOf(originalPath)
                 )
-                targetActivity.runOnUiThread {
-                    try {
-                        targetActivity.startIntentSenderForResult(
-                            intentSender,
-                            REQUEST_CODE_TRASH_DELETE,
-                            null,
-                            0,
-                            0,
-                            0
-                        )
-                    } catch (ex: Exception) {
-                        pendingTrashDelete = null
-                        if (stagedFile.exists()) stagedFile.delete()
-                        call.reject("Unable to launch Android permission dialog: ${ex.localizedMessage}", ex)
-                    }
-                }
-                return
             }
         }
 
-        // Could not delete public file -> delete staged copy so no duplicate exists and report cleanly
-        try {
-            if (stagedFile.exists()) stagedFile.delete()
-        } catch (_: Exception) {
-            // Ignore cleanup errors
-        }
-        val fallback = JSObject()
-        fallback.put("moved", false)
-        fallback.put("mode", "metadata-hide")
-        fallback.put("originalPath", originalPath)
-        fallback.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
-        fallback.put("trashPath", "")
-        fallback.put("uri", rawUri)
-        call.resolve(fallback)
+        val result = JSObject()
+        result.put("moved", true)
+        result.put("deletedFromDevice", true)
+        result.put("needsAllFilesPermission", false)
+        result.put("mode", "staged")
+        result.put("stagedPath", stagedFile.absolutePath)
+        result.put("trashPath", stagedFile.absolutePath)
+        result.put("originalPath", originalPath)
+        result.put("contentUri", mediaContentUri?.toString() ?: rawContentUri)
+        result.put("uri", Uri.fromFile(stagedFile).toString())
+        call.resolve(result)
     }
 
     @PluginMethod
     fun restoreFromTrash(call: PluginCall) {
-        val trashPath = (call.getString("trashPath") ?: "").trim()
+        val trashPath = (call.getString("trashPath") ?: call.getString("stagedPath") ?: "").trim()
         val originalPath = (call.getString("originalPath") ?: "").trim()
 
         if (trashPath.isEmpty()) {
@@ -1246,33 +1107,43 @@ class MadaMediaStorePlugin : Plugin() {
         val parentDir = desiredTarget.parentFile
             ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
 
-        // 1. Try direct filesystem restore to exact original path
-        try {
-            if (!parentDir.exists()) {
-                parentDir.mkdirs()
-            }
-            val destFile = if (desiredTarget.exists()) {
-                uniqueTargetFile(parentDir, desiredTarget.name)
-            } else {
-                desiredTarget
-            }
-            copyFileStream(stagedFile, destFile)
-            if (destFile.exists() && destFile.length() > 0L) {
-                stagedFile.delete()
-                scanMediaPaths(arrayOf(destFile.absolutePath))
-                val restoredContentUri = resolveMediaContentUri("", destFile.absolutePath, "")
-                val result = JSObject()
-                result.put("restored", true)
-                result.put("filePath", destFile.absolutePath)
-                result.put("uri", Uri.fromFile(destFile).toString())
-                if (restoredContentUri != null) {
-                    result.put("contentUri", restoredContentUri.toString())
+        val hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+
+        // 1. Direct filesystem restore to exact original path (primary path when hasAllFiles == true)
+        if (hasAllFiles) {
+            try {
+                if (!parentDir.exists()) {
+                    parentDir.mkdirs()
                 }
-                call.resolve(result)
-                return
+                val destFile = if (desiredTarget.exists()) {
+                    uniqueTargetFile(parentDir, desiredTarget.name)
+                } else {
+                    desiredTarget
+                }
+                val movedBack = stagedFile.renameTo(destFile) && destFile.exists() && destFile.length() > 0L
+                if (!movedBack) {
+                    copyFileStream(stagedFile, destFile)
+                }
+                if (destFile.exists() && destFile.length() > 0L) {
+                    if (stagedFile.exists()) {
+                        stagedFile.delete()
+                    }
+                    scanMediaPaths(arrayOf(destFile.absolutePath))
+                    val restoredContentUri = resolveMediaContentUri("", destFile.absolutePath, "")
+                    val result = JSObject()
+                    result.put("restored", true)
+                    result.put("filePath", destFile.absolutePath)
+                    result.put("uri", Uri.fromFile(destFile).toString())
+                    if (restoredContentUri != null) {
+                        result.put("contentUri", restoredContentUri.toString())
+                    }
+                    call.resolve(result)
+                    return
+                }
+            } catch (_: Exception) {
+                // Fall through to Android 10+ MediaStore Scoped Storage insertion
             }
-        } catch (_: Exception) {
-            // Fall through to Android 10+ MediaStore Scoped Storage insertion
         }
 
         // 2. Android 10+ (API 29+) Scoped Storage MediaStore insert fallback
@@ -1345,7 +1216,7 @@ class MadaMediaStorePlugin : Plugin() {
 
     @PluginMethod
     fun permanentlyDeleteMedia(call: PluginCall) {
-        val trashPath = (call.getString("trashPath") ?: "").trim()
+        val trashPath = (call.getString("trashPath") ?: call.getString("stagedPath") ?: "").trim()
         val originalPath = (call.getString("originalPath") ?: "").trim()
         val rawUri = (call.getString("uri") ?: "").trim()
         val rawContentUri = (call.getString("contentUri") ?: "").trim()
@@ -1360,17 +1231,21 @@ class MadaMediaStorePlugin : Plugin() {
         }
 
         val originalFile = resolveSourceFile(originalPath.ifEmpty { null }, rawUri.ifEmpty { null })
-        if (originalFile != null && (originalFile.exists() || originalPath.isNotEmpty())) {
-            deleted = deleteSingleLocalFile(originalFile) || deleted
+        if (originalFile != null && originalFile.exists()) {
+            deleted = runCatching { originalFile.delete() }.getOrDefault(false) || deleted
         }
+
+        val pathsToScan = listOfNotNull(
+            originalPath.takeIf { it.isNotBlank() },
+            originalFile?.parent?.takeIf { it.isNotBlank() }
+        ).toTypedArray()
+        scanMediaPaths(pathsToScan)
 
         val targetContentUri = resolveMediaContentUri(rawContentUri, originalPath, rawUri)
         if (targetContentUri != null) {
-            try {
+            runCatching {
                 val rows = context.contentResolver.delete(targetContentUri, null, null)
                 if (rows > 0) deleted = true
-            } catch (_: Exception) {
-                // Ignore residual content delete failures
             }
         }
 

@@ -10,6 +10,7 @@ import {
   Moon,
   Music,
   Settings,
+  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
@@ -284,11 +285,18 @@ export default function App() {
   const importToastTimerRef = useRef<number | null>(null);
   const lastLongPressTriggeredAtRef = useRef(0);
   const hasRequestedNotificationPermRef = useRef(false);
-  const hasCheckedAllFilesOnLaunchRef = useRef(false);
-  const hasPromptedAllFilesForDeleteRef = useRef(false);
   const nativeLoadedTrackIdRef = useRef<string | null>(null);
   const lastNativePlayingStateRef = useRef<boolean>(false);
   const lastNativeRateRef = useRef<number>(1);
+
+  const [allFilesAccessGranted, setAllFilesAccessGranted] = useState<boolean>(
+    () => !isNativeAndroidOrIOS()
+  );
+  const [pendingAllFilesDelete, setPendingAllFilesDelete] = useState<
+    | null
+    | { kind: 'videos'; videos: MediaItem[]; showToast?: boolean }
+    | { kind: 'delete_next'; video: MediaItem }
+  >(null);
 
   const [sortModalOpen, setSortModalOpen] = useState(false);
   const [streamModalOpen, setStreamModalOpen] = useState(false);
@@ -569,28 +577,71 @@ export default function App() {
     return res.items.length + persisted.items.length;
   }, []);
 
+  const refreshAllFilesAccessStatus = useCallback(async () => {
+    if (!isNativeAndroidOrIOS()) {
+      setAllFilesAccessGranted(true);
+      return true;
+    }
+    const granted = await hasNativeAllFilesAccess();
+    setAllFilesAccessGranted(granted);
+    return granted;
+  }, []);
+
+  const handleRequestAllFilesAccessFromSettings = useCallback(async () => {
+    const granted = await requestNativeAllFilesAccess();
+    setAllFilesAccessGranted(granted);
+    if (granted) {
+      triggerImportToast(t.trash.allFilesDialog.enabledToast);
+    } else {
+      triggerImportToast(t.trash.allFilesDialog.stillDisabledToast);
+    }
+    return granted;
+  }, [
+    t.trash.allFilesDialog.enabledToast,
+    t.trash.allFilesDialog.stillDisabledToast,
+    triggerImportToast,
+  ]);
+
   useEffect(() => {
     let active = true;
     void performScan().then(async () => {
-      if (!active || !isNativeAndroidOrIOS() || hasCheckedAllFilesOnLaunchRef.current) return;
-      hasCheckedAllFilesOnLaunchRef.current = true;
+      if (!active || !isNativeAndroidOrIOS()) return;
       const granted = await hasNativeAllFilesAccess();
-      if (!granted) {
-        try {
-          const alreadyPrompted = localStorage.getItem('mada_all_files_startup_prompted_v1');
-          if (!alreadyPrompted) {
-            localStorage.setItem('mada_all_files_startup_prompted_v1', '1');
-            await requestNativeAllFilesAccess();
-          }
-        } catch {
-          // Ignore storage errors
-        }
+      if (active) {
+        setAllFilesAccessGranted(granted);
       }
     });
+
+    if (!isNativeAndroidOrIOS()) {
+      return () => {
+        active = false;
+      };
+    }
+
+    let appResumeCleanup: (() => void) | null = null;
+    void import('@capacitor/app')
+      .then(async (mod) => {
+        if (!active || typeof mod.App?.addListener !== 'function') return;
+        const handle = await mod.App.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) {
+            void refreshAllFilesAccessStatus();
+          }
+        });
+        if (!active) {
+          void handle.remove();
+        } else {
+          appResumeCleanup = () => {
+            void handle.remove();
+          };
+        }
+      })
+      .catch(() => undefined);
+
     return () => {
       active = false;
+      appResumeCleanup?.();
     };
-  }, [performScan]);
+  }, [performScan, refreshAllFilesAccessStatus]);
 
   const isVideoSelectionMode =
     activeTab === 'video' &&
@@ -765,6 +816,11 @@ export default function App() {
         id: 'video-player-submodal',
         active: activeVideo !== null && videoDrawerSubModal !== 'none',
         onBack: () => setVideoDrawerSubModal('none'),
+      },
+      {
+        id: 'all-files-permission-dialog',
+        active: pendingAllFilesDelete !== null,
+        onBack: () => setPendingAllFilesDelete(null),
       },
     ],
     {
@@ -985,20 +1041,24 @@ export default function App() {
     }
   };
 
-  const ensureAllFilesAccessBeforeDelete = useCallback(async () => {
-    if (!isNativeAndroidOrIOS() || hasPromptedAllFilesForDeleteRef.current) return;
-    const granted = await hasNativeAllFilesAccess();
-    if (!granted) {
-      hasPromptedAllFilesForDeleteRef.current = true;
-      await requestNativeAllFilesAccess();
-    }
-  }, []);
-
   const moveVideosToTrash = useCallback(
     async (videos: MediaItem[], options?: { showToast?: boolean }) => {
       if (videos.length === 0) return;
 
-      await ensureAllFilesAccessBeforeDelete();
+      if (isNativeAndroidOrIOS()) {
+        const hasNativeTargets = videos.some((v) => !v.uri.startsWith('blob:'));
+        if (hasNativeTargets) {
+          const granted = await refreshAllFilesAccessStatus();
+          if (!granted) {
+            setPendingAllFilesDelete({
+              kind: 'videos',
+              videos,
+              showToast: options?.showToast,
+            });
+            return;
+          }
+        }
+      }
 
       const now = Date.now();
       const initialEntries = videos.map((v, idx) =>
@@ -1037,7 +1097,7 @@ export default function App() {
         triggerImportToast(t.trash.movedToTrashToast(videos.length));
       }
 
-      // Stage each file privately in mada_trash and immediately delete original from public device storage
+      // Filesystem-first atomic move into mada_trash (zero Android system delete dialog)
       for (let i = 0; i < videos.length; i++) {
         const video = videos[i];
         const initial = initialEntries[i];
@@ -1052,8 +1112,18 @@ export default function App() {
           displayName,
         });
 
+        if (nativeMove.needsAllFilesPermission) {
+          setAllFilesAccessGranted(false);
+          setTrashItems((prev) => prev.filter((entry) => !trashedIdSet.has(entry.id)));
+          setPendingAllFilesDelete({
+            kind: 'videos',
+            videos: videos.slice(i),
+            showToast: options?.showToast,
+          });
+          return;
+        }
+
         if (nativeMove.cancelled) {
-          // User cancelled Android system delete confirmation -> restore cleanly with zero duplicates
           setTrashItems((prev) => prev.filter((entry) => entry.id !== video.id));
           continue;
         }
@@ -1070,7 +1140,7 @@ export default function App() {
         }
       }
     },
-    [ensureAllFilesAccessBeforeDelete, miniPlayer, t.trash, triggerImportToast]
+    [miniPlayer, refreshAllFilesAccessStatus, t.trash, triggerImportToast]
   );
 
   const handleDeleteItems = (itemIds: Set<string>) => {
@@ -1083,7 +1153,7 @@ export default function App() {
     }
 
     if (audioTargets.length === 0) {
-      if (selectedFolderPath) {
+      if (selectedFolderPath && allFilesAccessGranted) {
         const trashedVideoIds = new Set(videoTargets.map((v) => v.id));
         const stillHasVideosInCurrent = visibleMediaItems.some(
           (m) =>
@@ -1236,7 +1306,13 @@ export default function App() {
 
   const handleDeleteAndNext = useCallback(
     async (targetVideo: MediaItem) => {
-      await ensureAllFilesAccessBeforeDelete();
+      if (isNativeAndroidOrIOS() && !targetVideo.uri.startsWith('blob:')) {
+        const granted = await refreshAllFilesAccessStatus();
+        if (!granted) {
+          setPendingAllFilesDelete({ kind: 'delete_next', video: targetVideo });
+          return;
+        }
+      }
 
       const initialEntry = createTrashedMediaItem(targetVideo);
 
@@ -1286,7 +1362,7 @@ export default function App() {
         triggerImportToast(t.trash.movedLastVideoToast);
       }
 
-      // Stage file privately in mada_trash and immediately delete original from public device storage
+      // Filesystem-first atomic move into mada_trash (zero Android system delete dialog)
       const displayName = targetVideo.filePath
         ? targetVideo.filePath.split(/[/\\]/).pop()
         : `${targetVideo.title}.mp4`;
@@ -1298,8 +1374,14 @@ export default function App() {
         displayName,
       });
 
+      if (nativeMove.needsAllFilesPermission) {
+        setAllFilesAccessGranted(false);
+        setTrashItems((prev) => prev.filter((entry) => entry.id !== targetVideo.id));
+        setPendingAllFilesDelete({ kind: 'delete_next', video: targetVideo });
+        return;
+      }
+
       if (nativeMove.cancelled) {
-        // User cancelled Android system delete confirmation -> roll back optimistic trash entry
         setTrashItems((prev) => prev.filter((entry) => entry.id !== targetVideo.id));
         return;
       }
@@ -1321,13 +1403,41 @@ export default function App() {
     },
     [
       activePlaylistQueue,
-      ensureAllFilesAccessBeforeDelete,
       gestureSettings.autoResumeEnabled,
       perFileResumeMap,
+      refreshAllFilesAccessStatus,
       t.trash.movedLastVideoToast,
       triggerImportToast,
     ]
   );
+
+  const handleConfirmOpenAllFilesSettings = useCallback(async () => {
+    const pending = pendingAllFilesDelete;
+    const granted = await requestNativeAllFilesAccess();
+    setAllFilesAccessGranted(granted);
+
+    if (!granted) {
+      triggerImportToast(t.trash.allFilesDialog.stillDisabledToast);
+      return;
+    }
+
+    setPendingAllFilesDelete(null);
+    triggerImportToast(t.trash.allFilesDialog.enabledToast);
+
+    if (!pending) return;
+    if (pending.kind === 'videos') {
+      await moveVideosToTrash(pending.videos, { showToast: pending.showToast });
+    } else if (pending.kind === 'delete_next') {
+      await handleDeleteAndNext(pending.video);
+    }
+  }, [
+    handleDeleteAndNext,
+    moveVideosToTrash,
+    pendingAllFilesDelete,
+    t.trash.allFilesDialog.enabledToast,
+    t.trash.allFilesDialog.stillDisabledToast,
+    triggerImportToast,
+  ]);
 
   const handleRestoreTrashItem = useCallback(
     async (entry: TrashedMediaItem) => {
@@ -2175,6 +2285,7 @@ export default function App() {
     videoFileModal !== null ||
     musicFileModal !== null ||
     settingsSheet !== null ||
+    pendingAllFilesDelete !== null ||
     sortModalOpen ||
     streamModalOpen ||
     importModalOpen ||
@@ -2530,6 +2641,11 @@ export default function App() {
                 trashItems={trashItems}
                 activeSubPage={settingsSubPage}
                 activeSheet={settingsSheet}
+                allFilesAccessGranted={allFilesAccessGranted}
+                onRequestAllFilesAccess={handleRequestAllFilesAccessFromSettings}
+                onRefreshAllFilesAccess={async () => {
+                  await refreshAllFilesAccessStatus();
+                }}
                 onSelectSubPage={(page) => {
                   if (page === 'recycle_bin') {
                     void purgeExpiredTrash();
@@ -2838,6 +2954,57 @@ export default function App() {
           className="fixed top-16 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-emerald-600/95 text-white text-xs font-bold shadow-2xl border border-emerald-300/40 backdrop-blur-md whitespace-nowrap max-w-[92vw] truncate"
         >
           {importToastMessage}
+        </div>
+      )}
+
+      {/* One-Time All-Files Access Dialog for Silent Direct Trash (Centered z-[110] MIRVA Modal) */}
+      {pendingAllFilesDelete && (
+        <div
+          data-testid="all-files-permission-modal"
+          className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] mada-fade-enter"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.trash.allFilesDialog.title}
+          onClick={() => setPendingAllFilesDelete(null)}
+        >
+          <div
+            className="relative z-[110] w-full max-w-sm rounded-3xl mada-card border border-[var(--mada-border)] p-5 shadow-2xl space-y-4 mada-modal-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-base font-bold text-[var(--mada-text)] leading-snug">
+                  {t.trash.allFilesDialog.title}
+                </h2>
+                <p className="text-xs text-[var(--mada-muted)] leading-relaxed">
+                  {t.trash.allFilesDialog.body}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="btn-open-all-files-settings"
+                onClick={() => void handleConfirmOpenAllFilesSettings()}
+                className="w-full min-h-[48px] px-4 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-emerald-600/20"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{t.trash.allFilesDialog.openSettingsBtn}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-cancel-all-files-dialog"
+                onClick={() => setPendingAllFilesDelete(null)}
+                className="w-full min-h-[44px] px-4 rounded-2xl mada-elevated hover:border-emerald-500/40 text-[var(--mada-text)] text-xs font-semibold transition-colors"
+              >
+                {t.trash.allFilesDialog.cancelBtn}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

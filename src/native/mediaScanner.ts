@@ -90,9 +90,12 @@ export interface MadaMediaStorePluginInterface {
     displayName?: string;
   }): Promise<{
     moved: boolean;
+    deletedFromDevice?: boolean;
+    needsAllFilesPermission?: boolean;
     mode: 'staged' | 'metadata-hide';
     originalPath: string;
     contentUri?: string;
+    stagedPath?: string;
     trashPath: string;
     uri: string;
   }>;
@@ -289,19 +292,25 @@ export async function moveNativeMediaToTrash(options: {
   displayName?: string;
 }): Promise<{
   moved: boolean;
+  deletedFromDevice?: boolean;
+  needsAllFilesPermission?: boolean;
   cancelled?: boolean;
   mode: 'staged' | 'metadata-hide';
   originalPath: string;
   contentUri?: string;
+  stagedPath?: string;
   trashPath: string;
   uri: string;
 }> {
   const fallback = {
     moved: false,
+    deletedFromDevice: false,
+    needsAllFilesPermission: false,
     cancelled: false,
     mode: 'metadata-hide' as const,
     originalPath: options.filePath || '',
     contentUri: options.contentUri,
+    stagedPath: '',
     trashPath: '',
     uri: options.uri,
   };
@@ -322,13 +331,17 @@ export async function moveNativeMediaToTrash(options: {
       contentUri: options.contentUri,
       displayName: options.displayName,
     });
+    const resolvedTrashPath = res.stagedPath || res.trashPath || '';
     return {
       moved: Boolean(res.moved),
+      deletedFromDevice: Boolean(res.deletedFromDevice ?? res.moved),
+      needsAllFilesPermission: Boolean(res.needsAllFilesPermission),
       cancelled: false,
       mode: res.mode === 'staged' ? 'staged' : 'metadata-hide',
       originalPath: res.originalPath || options.filePath || '',
       contentUri: res.contentUri || options.contentUri,
-      trashPath: res.trashPath || '',
+      stagedPath: resolvedTrashPath,
+      trashPath: resolvedTrashPath,
       uri: res.uri ? Capacitor.convertFileSrc(res.uri) : options.uri,
     };
   } catch (err) {

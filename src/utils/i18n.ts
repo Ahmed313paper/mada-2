@@ -361,6 +361,7 @@ export interface Translations {
       autoResume: string;
       rescanStorage: string;
       rescanStorageSub: string;
+      allFilesPermission: string;
       recycleBin: string;
       recycleBinSub: string;
       jsonBackup: string;
@@ -394,6 +395,8 @@ export interface Translations {
       updatedSw: string;
       recycleBinEmpty: string;
       recycleBinSummary: (count: number, sizeStr: string) => string;
+      allFilesEnabled: string;
+      allFilesDisabled: string;
     };
     folderFilterModal: {
       title: string;
@@ -482,6 +485,14 @@ export interface Translations {
     restoredToast: string;
     permanentlyDeletedToast: string;
     emptiedTrashToast: string;
+    allFilesDialog: {
+      title: string;
+      body: string;
+      openSettingsBtn: string;
+      cancelBtn: string;
+      enabledToast: string;
+      stillDisabledToast: string;
+    };
   };
 }
 
@@ -860,6 +871,7 @@ const AR: Translations = {
       autoResume: 'سلوك الاستئناف',
       rescanStorage: 'إعادة فحص ذاكرة الجهاز',
       rescanStorageSub: 'فحص شامل للملفات من 0.1 ثانية إلى عدة ساعات',
+      allFilesPermission: 'صلاحية إدارة الملفات الكاملة',
       recycleBin: 'سلة المهملات',
       recycleBinSub: 'تحفظ الفيديوهات المحذوفة لمدة 24 ساعة ثم تُحذف نهائياً',
       jsonBackup: 'النسخ الاحتياطي للإعدادات والمفضلة (JSON)',
@@ -894,6 +906,8 @@ const AR: Translations = {
       recycleBinEmpty: 'فارغة',
       recycleBinSummary: (count, sizeStr) =>
         `${count === 1 ? 'فيديو واحد' : count === 2 ? '2 فيديوهات' : count <= 10 ? `${count} فيديوهات` : `${count} فيديو`} • ${sizeStr}`,
+      allFilesEnabled: 'مفعّلة • حذف صامت مباشر',
+      allFilesDisabled: 'غير مفعّلة • اضغط للتفعيل',
     },
     folderFilterModal: {
       title: 'تصفية المجلدات وملفات (.nomedia)',
@@ -992,6 +1006,14 @@ const AR: Translations = {
     restoredToast: 'تمت استعادة الفيديو إلى مجلده الأصلي',
     permanentlyDeletedToast: 'تم حذف الفيديو نهائياً',
     emptiedTrashToast: 'تم إفراغ سلة المهملات نهائياً',
+    allFilesDialog: {
+      title: 'تفعيل الحذف الصامت المباشر',
+      body: 'فعّل صلاحية «السماح بالوصول لإدارة جميع الملفات» مرة واحدة فقط ليتمكن مَدى من نقل الفيديوهات مباشرةً إلى سلة المهملات (24 ساعة) وإزالتها من الجهاز فوراً بدون أي نوافذ تأكيد متكررة من أندرويد.',
+      openSettingsBtn: 'فتح الإعدادات للتفعيل',
+      cancelBtn: 'إلغاء',
+      enabledToast: 'تم تفعيل الحذف الصامت المباشر بنجاح',
+      stillDisabledToast: 'لم يتم تفعيل الصلاحية بعد — يمكنك تفعيلها من الإعدادات ← البيانات والتخزين',
+    },
   },
 };
 
@@ -1370,6 +1392,7 @@ const EN: Translations = {
       autoResume: 'Resume & Memory',
       rescanStorage: 'Rescan Device Storage',
       rescanStorageSub: 'Scan all media files from 0.1s to multi-hour tracks',
+      allFilesPermission: 'All-Files Access Permission',
       recycleBin: 'Recycle Bin',
       recycleBinSub: 'Deleted videos are kept for 24 hours before permanent removal',
       jsonBackup: 'Settings & Favorites Backup (JSON)',
@@ -1404,6 +1427,8 @@ const EN: Translations = {
       recycleBinEmpty: 'Empty',
       recycleBinSummary: (count, sizeStr) =>
         `${count} ${count === 1 ? 'video' : 'videos'} • ${sizeStr}`,
+      allFilesEnabled: 'Enabled • Silent direct delete',
+      allFilesDisabled: 'Not enabled • Tap to enable',
     },
     folderFilterModal: {
       title: 'Folder Filter & .nomedia',
@@ -1502,6 +1527,14 @@ const EN: Translations = {
     restoredToast: 'Video restored to its original folder',
     permanentlyDeletedToast: 'Video permanently deleted',
     emptiedTrashToast: 'Recycle Bin emptied',
+    allFilesDialog: {
+      title: 'Enable Silent Direct Delete',
+      body: 'Enable "Allow access to manage all files" once so MADA can move videos directly into its 24-hour Recycle Bin and remove them from device storage instantly with zero repeated Android system popups.',
+      openSettingsBtn: 'Open Settings to Enable',
+      cancelBtn: 'Cancel',
+      enabledToast: 'Silent direct delete enabled successfully',
+      stillDisabledToast: 'Permission not enabled yet — you can turn it on anytime in Settings → Data & Backup',
+    },
   },
 };
 
