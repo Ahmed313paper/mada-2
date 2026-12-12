@@ -16,7 +16,7 @@ export type DevicePlatform = 'Android' | 'iOS' | 'Desktop';
 
 export const MADA_APP_VERSION = 'V1.0';
 export const MADA_SEMVER = '1.0.0';
-export const MADA_APK_RELEASE_URL = 'https://github.com/Ahmed313paper/project/releases/download/v1111/mada.apk';
+export const MADA_APK_RELEASE_URL = 'https://github.com/Ahmed313paper/project/releases/download/v12222/madA.apk';
 
 export interface MadaBackupPayload {
   schema: 'mada-mirva-backup-v1';
