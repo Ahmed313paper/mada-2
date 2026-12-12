@@ -480,17 +480,20 @@ export default function App() {
     }
   }, [activeTab, settingsSubPage, purgeExpiredTrash]);
 
-  // Sync shared HTML5 <audio> element with miniPlayer state (muted/idle when Native Android Audio Engine owns playback)
+  // Sync shared HTML5 <audio> element with miniPlayer state
+  // (Completely bypassed & unloaded on Native Android where Media3 ExoPlayer owns playback)
   useEffect(() => {
     const el = audioElRef.current;
     if (!el) return;
 
-    if (!miniPlayer || isNativeAudioEngineActive) {
+    if (!miniPlayer || isNativeAudioEngineActive || (isNativeAndroidOrIOS() && miniPlayer.mode === 'audio')) {
       el.pause();
-      el.muted = isNativeAudioEngineActive;
+      el.muted = true;
       el.currentTime = 0;
-      el.removeAttribute('src');
-      el.load();
+      if (el.hasAttribute('src')) {
+        el.removeAttribute('src');
+        el.load();
+      }
       return;
     }
 
@@ -515,6 +518,7 @@ export default function App() {
     isNativeAudioEngineActive,
     miniPlayer?.item.id,
     miniPlayer?.item.uri,
+    miniPlayer?.mode,
     miniPlayer?.isPlaying,
     miniPlayer?.playbackRate,
     fadeInAndPlay,
@@ -2334,11 +2338,13 @@ export default function App() {
       data-testid="mada-app-shell"
       className="h-[100dvh] flex flex-col overflow-hidden bg-[var(--mada-bg)] text-[var(--mada-text)] transition-colors duration-200"
     >
-      {/* Shared Hidden Audio Element powering MiniPlayer & DSP Studio */}
+      {/* Shared Hidden Audio Element (Web/PWA & background-video only; unmounted on Native Android Music so Chromium never opens an AudioTrack) */}
+      {(!isNativeAndroidOrIOS() || miniPlayer?.mode === 'background-video') && (
       <audio
         ref={audioElRef}
         preload="metadata"
         onLoadedMetadata={() => {
+          if (isNativeAudioEngineActive) return;
           const el = audioElRef.current;
           if (!el) return;
           if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -2360,6 +2366,7 @@ export default function App() {
           );
         }}
         onTimeUpdate={() => {
+          if (isNativeAudioEngineActive) return;
           const el = audioElRef.current;
           if (!el) return;
           if (
@@ -2379,6 +2386,7 @@ export default function App() {
           );
         }}
         onEnded={() => {
+          if (isNativeAudioEngineActive) return;
           if (audioSleepAtEndOfTrack) {
             setAudioSleepAtEndOfTrack(false);
             setMiniPlayer((prev) =>
@@ -2410,6 +2418,7 @@ export default function App() {
           );
         }}
       />
+      )}
 
       <MadaSplashScreen
         visible={showSplash}

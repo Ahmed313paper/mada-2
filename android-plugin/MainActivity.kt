@@ -36,6 +36,16 @@ class MainActivity : BridgeActivity() {
         })
     }
 
+    override fun onResume() {
+        super.onResume()
+        MadaAudioService.setActivityForeground(true)
+    }
+
+    override fun onPause() {
+        MadaAudioService.setActivityForeground(false)
+        super.onPause()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {

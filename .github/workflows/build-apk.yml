@@ -91,9 +91,15 @@ jobs:
                   "dependencies {\n    implementation 'androidx.media:media:1.7.0'",
                   1,
               )
+          if "androidx.media3:media3-exoplayer" not in app_src:
+              app_src = app_src.replace(
+                  "dependencies {",
+                  "dependencies {\n    implementation \"androidx.media3:media3-exoplayer:1.4.1\"\n    implementation \"androidx.media3:media3-common:1.4.1\"",
+                  1,
+              )
           with open(app_gradle, "w", encoding="utf-8") as fh:
               fh.write(app_src)
-          print("Configured Kotlin 1.9.25, Java 17, androidx.media:media:1.7.0, and version 2.4 (code 24)")
+          print("Configured Kotlin 1.9.25, Java 17, Media3 ExoPlayer 1.4.1, androidx.media:media:1.7.0, and version 2.4 (code 24)")
           PY
 
       - name: Copy MadaMediaStorePlugin & MadaAudioService and register in MainActivity
@@ -140,9 +146,18 @@ jobs:
               src = ensure_import(src, "import android.os.Bundle")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback")
               src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient")
+              src = ensure_import(src, "import com.mirva.mada.MadaAudioService")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin")
 
               activity_result_kt = (
+                  "\n    override fun onResume() {\n"
+                  "        super.onResume()\n"
+                  "        MadaAudioService.setActivityForeground(true)\n"
+                  "    }\n"
+                  "\n    override fun onPause() {\n"
+                  "        MadaAudioService.setActivityForeground(false)\n"
+                  "        super.onPause()\n"
+                  "    }\n"
                   "\n    @Deprecated(\"Deprecated in Java\")\n"
                   "    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"
@@ -237,9 +252,20 @@ jobs:
               src = ensure_import(src, "import android.os.Bundle;")
               src = ensure_import(src, "import androidx.activity.OnBackPressedCallback;")
               src = ensure_import(src, "import com.getcapacitor.BridgeWebChromeClient;")
+              src = ensure_import(src, "import com.mirva.mada.MadaAudioService;")
               src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin;")
 
               activity_result_java = (
+                  "\n    @Override\n"
+                  "    public void onResume() {\n"
+                  "        super.onResume();\n"
+                  "        MadaAudioService.setActivityForeground(true);\n"
+                  "    }\n"
+                  "\n    @Override\n"
+                  "    public void onPause() {\n"
+                  "        MadaAudioService.setActivityForeground(false);\n"
+                  "        super.onPause();\n"
+                  "    }\n"
                   "\n    @Override\n"
                   "    protected void onActivityResult(int requestCode, int resultCode, Intent data) {\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_TRASH_DELETE) {\n"

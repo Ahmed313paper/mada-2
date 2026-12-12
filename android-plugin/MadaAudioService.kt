@@ -1,5 +1,6 @@
 package com.mirva.mada
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,10 +11,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
+import android.media.AudioAttributes as SystemAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -26,14 +26,25 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
+import kotlin.math.abs
 
 /**
- * Native Android Background Audio Engine + Foreground MediaPlayback Service + MediaSessionCompat.
- * Runs hardware/OS-level MediaPlayer decoding with a PARTIAL_WAKE_LOCK and single stable AudioFocus
- * so screen lock/unlock (ACTION_SCREEN_OFF / ACTION_USER_PRESENT) never stutters or glitches.
- * Feeds standard Android MediaStyle notifications, Lock Screen transport controls, and OEM
- * Dynamic Island / Dynamic Port capsules (e.g., Tecno HiOS) without drawing any custom overlay.
+ * Dedicated Native Android Media3 ExoPlayer Background Audio Service + MediaSessionCompat.
+ * - Uses generous DefaultLoadControl audio buffers (15s min / 50s max) to survive CPU frequency
+ *   scaling during screen lock/unlock and fingerprint wake events with zero stutter.
+ * - Combines C.WAKE_MODE_LOCAL with an explicit PARTIAL_WAKE_LOCK ("MADA::ExoAudioWakeLock").
+ * - Handles AudioFocus manually with ValueAnimator smooth notification ducking (1.0 -> 0.22 -> 1.0).
+ * - Updates MediaSessionCompat / NotificationManager ONLY on discrete state changes (zero 250ms churn).
+ * - Gates the 250ms WebView JS position ticker strictly to MainActivity foreground state.
  */
 class MadaAudioService : Service() {
 
@@ -72,9 +83,13 @@ class MadaAudioService : Service() {
         const val EXTRA_HAS_NEXT = "extra_has_next"
         const val EXTRA_HAS_PREV = "extra_has_prev"
 
-        private const val WAKE_LOCK_TAG = "MADA::NativeAudioWakeLock"
+        private const val WAKE_LOCK_TAG = "MADA::ExoAudioWakeLock"
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 hours safety ceiling
         private const val TICK_INTERVAL_MS = 250L
+        private const val DUCK_VOLUME = 0.22f
+        private const val FULL_VOLUME = 1.0f
+        private const val DUCK_DOWN_DURATION_MS = 200L
+        private const val DUCK_UP_DURATION_MS = 400L
 
         @Volatile
         var transportListener: ((action: String, seekPositionMs: Long?) -> Unit)? = null
@@ -90,18 +105,30 @@ class MadaAudioService : Service() {
 
         @Volatile
         var isServiceRunning: Boolean = false
+
+        @Volatile
+        private var isActivityInForeground: Boolean = true
+
+        @Volatile
+        private var activeServiceInstance: MadaAudioService? = null
+
+        @JvmStatic
+        fun setActivityForeground(inForeground: Boolean) {
+            isActivityInForeground = inForeground
+            activeServiceInstance?.onActivityForegroundChanged(inForeground)
+        }
     }
 
     private var mediaSession: MediaSessionCompat? = null
-    private var mediaPlayer: MediaPlayer? = null
-    private var isPlayerPrepared: Boolean = false
+    private var exoPlayer: ExoPlayer? = null
     private var isNativeEngineActive: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var volumeAnimator: ValueAnimator? = null
 
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
-    private var pausedByTransientFocusLoss: Boolean = false
+    private var wasPausedByTransientLoss: Boolean = false
 
     private var cachedArtworkKey: String? = null
     private var cachedArtworkBitmap: Bitmap? = null
@@ -117,89 +144,262 @@ class MadaAudioService : Service() {
     private var currentRate: Float = 1.0f
     private var currentHasNext: Boolean = true
     private var currentHasPrev: Boolean = true
-    private var pendingStartTimeMs: Long = 0L
     private var lastIsPlaying: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val positionTicker = object : Runnable {
         override fun run() {
-            if (!isNativeEngineActive || !isPlayerPrepared) return
-            val mp = mediaPlayer ?: return
-            try {
-                val playing = mp.isPlaying
-                val posMs = mp.currentPosition.toLong().coerceAtLeast(0L)
-                val durMs = mp.duration.toLong().coerceAtLeast(currentDurationMs)
-                currentPositionMs = posMs
-                if (durMs > 0L) currentDurationMs = durMs
-                lastIsPlaying = playing
+            if (!isActivityInForeground || !isNativeEngineActive) return
+            val player = exoPlayer ?: return
+            val playing = player.isPlaying
+            val posMs = player.currentPosition.coerceAtLeast(0L)
+            val realDur = player.duration
+            if (realDur != C.TIME_UNSET && realDur > 0L) {
+                currentDurationMs = realDur
+            }
+            currentPositionMs = posMs
+            lastIsPlaying = playing
 
-                emitNativeAudioState(
-                    isPlaying = playing,
-                    positionMs = posMs,
-                    durationMs = currentDurationMs,
-                    ended = false
-                )
+            emitNativeAudioState(
+                isPlaying = playing,
+                positionMs = posMs,
+                durationMs = currentDurationMs,
+                ended = false,
+                forceEmit = false
+            )
 
-                if (playing) {
-                    mainHandler.postDelayed(this, TICK_INTERVAL_MS)
-                }
-            } catch (_: Exception) {
-                // Ignore transient MediaPlayer state errors
+            if (playing && isActivityInForeground) {
+                mainHandler.postDelayed(this, TICK_INTERVAL_MS)
             }
         }
     }
 
-    private val musicAudioAttributes: AudioAttributes by lazy {
-        AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+    private val systemAudioAttributes: SystemAudioAttributes by lazy {
+        SystemAudioAttributes.Builder()
+            .setUsage(SystemAudioAttributes.USAGE_MEDIA)
+            .setContentType(SystemAudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
+
+    private val media3AudioAttributes: Media3AudioAttributes by lazy {
+        Media3AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.CONTENT_TYPE_MUSIC)
             .build()
     }
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // Smoothly duck volume without pausing or stuttering
-                try {
-                    mediaPlayer?.setVolume(0.25f, 0.25f)
-                } catch (_: Exception) {
-                    // Ignore
-                }
+                // Incoming notification: keep ExoPlayer playing continuously and ramp smoothly to 22%
+                animatePlayerVolume(DUCK_VOLUME, DUCK_DOWN_DURATION_MS)
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
-                try {
-                    mediaPlayer?.setVolume(1.0f, 1.0f)
-                } catch (_: Exception) {
-                    // Ignore
-                }
-                if (pausedByTransientFocusLoss && isNativeEngineActive && isPlayerPrepared) {
-                    pausedByTransientFocusLoss = false
+                // Notification finished / focus restored: ramp smoothly back to 100% over 400ms
+                animatePlayerVolume(FULL_VOLUME, DUCK_UP_DURATION_MS)
+                if (wasPausedByTransientLoss && isNativeEngineActive) {
+                    wasPausedByTransientLoss = false
                     resumeNativePlayback(notifyTransport = true)
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (isNativeEngineActive && isPlayerPrepared && isCurrentlyPlaying()) {
-                    pausedByTransientFocusLoss = true
-                    pauseNativePlayback(notifyTransport = true)
+                // Incoming call / external video: pause cleanly and remember to resume afterward
+                if (isNativeEngineActive && isCurrentlyPlaying()) {
+                    wasPausedByTransientLoss = true
+                    pauseNativePlayback(notifyTransport = true, clearTransientFlag = false)
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
+                // Another media app took permanent focus: pause and clear transient resume flag
                 hasAudioFocus = false
-                pausedByTransientFocusLoss = false
-                if (isNativeEngineActive && isPlayerPrepared && isCurrentlyPlaying()) {
-                    pauseNativePlayback(notifyTransport = true)
+                wasPausedByTransientLoss = false
+                if (isNativeEngineActive && isCurrentlyPlaying()) {
+                    pauseNativePlayback(notifyTransport = true, clearTransientFlag = true)
                 }
             }
+        }
+    }
+
+    private val exoPlayerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = exoPlayer ?: return
+            when (playbackState) {
+                Player.STATE_READY -> {
+                    val realDur = player.duration
+                    if (realDur != C.TIME_UNSET && realDur > 0L && realDur != currentDurationMs) {
+                        currentDurationMs = realDur
+                        publishMediaSessionAndNotification(
+                            isPlaying = player.isPlaying || player.playWhenReady,
+                            positionMs = player.currentPosition.coerceAtLeast(0L)
+                        )
+                    }
+                    currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+                    emitNativeAudioState(
+                        isPlaying = player.isPlaying,
+                        positionMs = currentPositionMs,
+                        durationMs = currentDurationMs,
+                        ended = false,
+                        forceEmit = false
+                    )
+                }
+                Player.STATE_ENDED -> {
+                    stopPositionTicker()
+                    lastIsPlaying = false
+                    releaseWakeLock()
+                    val finalPos = currentDurationMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+                    currentPositionMs = finalPos
+                    publishMediaSessionAndNotification(isPlaying = false, positionMs = finalPos)
+                    // Always emit discrete STATE_ENDED even when screen is locked so playlist auto-advances
+                    emitNativeAudioState(
+                        isPlaying = false,
+                        positionMs = finalPos,
+                        durationMs = currentDurationMs,
+                        ended = true,
+                        forceEmit = true
+                    )
+                }
+                Player.STATE_IDLE, Player.STATE_BUFFERING -> {
+                    // Handled smoothly without triggering notification churn
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val player = exoPlayer ?: return
+            val posMs = player.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = posMs
+
+            if (isPlaying) {
+                lastIsPlaying = true
+                acquireWakeLock()
+                if (isActivityInForeground) {
+                    startPositionTicker()
+                }
+            } else {
+                val wasPlaying = lastIsPlaying
+                lastIsPlaying = false
+                stopPositionTicker()
+                if (player.playbackState != Player.STATE_BUFFERING) {
+                    releaseWakeLock()
+                }
+                // Sync discrete pause (e.g. wired headphones unplugged / Bluetooth disconnected)
+                if (wasPlaying && player.playbackState != Player.STATE_ENDED && !player.playWhenReady) {
+                    publishMediaSessionAndNotification(isPlaying = false, positionMs = posMs)
+                    emitNativeAudioState(
+                        isPlaying = false,
+                        positionMs = posMs,
+                        durationMs = currentDurationMs,
+                        ended = false,
+                        forceEmit = true
+                    )
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            stopPositionTicker()
+            lastIsPlaying = false
+            releaseWakeLock()
+            publishMediaSessionAndNotification(isPlaying = false, positionMs = currentPositionMs)
+            emitNativeAudioState(
+                isPlaying = false,
+                positionMs = currentPositionMs,
+                durationMs = currentDurationMs,
+                ended = false,
+                forceEmit = true
+            )
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
+        activeServiceInstance = this
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         createNotificationChannel()
         initMediaSession()
+    }
+
+    private fun ensureExoPlayer(): ExoPlayer {
+        val existing = exoPlayer
+        if (existing != null) return existing
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                1_500,  // bufferForPlaybackMs
+                3_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
+        val player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build()
+
+        // Manage AudioFocus manually so incoming notifications duck smoothly instead of abrupt pauses
+        player.setAudioAttributes(media3AudioAttributes, /* handleAudioFocus= */ false)
+        player.setWakeMode(C.WAKE_MODE_LOCAL)
+        player.setHandleAudioBecomingNoisy(true)
+        player.volume = FULL_VOLUME
+        player.addListener(exoPlayerListener)
+        exoPlayer = player
+        return player
+    }
+
+    private fun onActivityForegroundChanged(inForeground: Boolean) {
+        mainHandler.post {
+            if (!isNativeEngineActive) return@post
+            if (!inForeground) {
+                // Stop periodic WebView JS evaluations immediately while screen is locked / backgrounded
+                stopPositionTicker()
+            } else {
+                val player = exoPlayer ?: return@post
+                val playing = player.isPlaying
+                val posMs = player.currentPosition.coerceAtLeast(0L)
+                val realDur = player.duration
+                if (realDur != C.TIME_UNSET && realDur > 0L) {
+                    currentDurationMs = realDur
+                }
+                currentPositionMs = posMs
+                lastIsPlaying = playing
+
+                // Immediate sync upon MainActivity.onResume() so seekbar jumps cleanly to live position
+                emitNativeAudioState(
+                    isPlaying = playing,
+                    positionMs = posMs,
+                    durationMs = currentDurationMs,
+                    ended = false,
+                    forceEmit = true
+                )
+                if (playing) {
+                    startPositionTicker()
+                }
+            }
+        }
+    }
+
+    private fun animatePlayerVolume(targetVolume: Float, durationMs: Long) {
+        mainHandler.post {
+            val player = exoPlayer ?: return@post
+            volumeAnimator?.cancel()
+            volumeAnimator = null
+            val startVol = player.volume.coerceIn(0f, 1f)
+            val endVol = targetVolume.coerceIn(0f, 1f)
+            if (abs(startVol - endVol) < 0.01f || durationMs <= 0L) {
+                player.volume = endVol
+                return@post
+            }
+            volumeAnimator = ValueAnimator.ofFloat(startVol, endVol).apply {
+                duration = durationMs
+                addUpdateListener { anim ->
+                    val nextVol = (anim.animatedValue as? Float) ?: endVol
+                    exoPlayer?.volume = nextVol
+                }
+                start()
+            }
+        }
     }
 
     private fun initMediaSession() {
@@ -207,7 +407,7 @@ class MadaAudioService : Service() {
         val session = MediaSessionCompat(this, "MadaMusicSession")
         session.setCallback(object : MediaSessionCompat.Callback() {
             override fun onPlay() {
-                if (isNativeEngineActive && isPlayerPrepared) {
+                if (isNativeEngineActive && exoPlayer != null) {
                     resumeNativePlayback(notifyTransport = true)
                 } else {
                     transportListener?.invoke("play", null)
@@ -215,8 +415,8 @@ class MadaAudioService : Service() {
             }
 
             override fun onPause() {
-                if (isNativeEngineActive && isPlayerPrepared) {
-                    pauseNativePlayback(notifyTransport = true)
+                if (isNativeEngineActive && exoPlayer != null) {
+                    pauseNativePlayback(notifyTransport = true, clearTransientFlag = true)
                 } else {
                     transportListener?.invoke("pause", null)
                 }
@@ -232,7 +432,7 @@ class MadaAudioService : Service() {
 
             override fun onSeekTo(pos: Long) {
                 val targetMs = pos.coerceAtLeast(0L)
-                if (isNativeEngineActive && isPlayerPrepared) {
+                if (isNativeEngineActive && exoPlayer != null) {
                     seekNativePlayback(targetMs)
                 }
                 transportListener?.invoke("seekto", targetMs)
@@ -256,7 +456,7 @@ class MadaAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
-                pauseNativePlayback(notifyTransport = false)
+                pauseNativePlayback(notifyTransport = false, clearTransientFlag = true)
                 return START_NOT_STICKY
             }
             ACTION_RESUME -> {
@@ -278,7 +478,7 @@ class MadaAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TRANSPORT_PLAY -> {
-                if (isNativeEngineActive && isPlayerPrepared) {
+                if (isNativeEngineActive && exoPlayer != null) {
                     resumeNativePlayback(notifyTransport = true)
                 } else {
                     transportListener?.invoke("play", null)
@@ -286,8 +486,8 @@ class MadaAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TRANSPORT_PAUSE -> {
-                if (isNativeEngineActive && isPlayerPrepared) {
-                    pauseNativePlayback(notifyTransport = true)
+                if (isNativeEngineActive && exoPlayer != null) {
+                    pauseNativePlayback(notifyTransport = true, clearTransientFlag = true)
                 } else {
                     transportListener?.invoke("pause", null)
                 }
@@ -324,195 +524,95 @@ class MadaAudioService : Service() {
         currentAlbum = intent.getStringExtra(EXTRA_ALBUM)?.takeIf { it.isNotBlank() } ?: "MADA"
         currentArtworkPath = intent.getStringExtra(EXTRA_ARTWORK_PATH) ?: ""
         currentDurationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L).coerceAtLeast(0L)
-        pendingStartTimeMs = intent.getLongExtra(EXTRA_START_TIME_MS, 0L).coerceAtLeast(0L)
-        currentPositionMs = pendingStartTimeMs
+        val startTimeMs = intent.getLongExtra(EXTRA_START_TIME_MS, 0L).coerceAtLeast(0L)
+        currentPositionMs = startTimeMs
         currentRate = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.25f, 3.0f)
         currentHasNext = intent.getBooleanExtra(EXTRA_HAS_NEXT, true)
         currentHasPrev = intent.getBooleanExtra(EXTRA_HAS_PREV, true)
         isNativeEngineActive = true
-        pausedByTransientFocusLoss = false
+        wasPausedByTransientLoss = false
 
         stopPositionTicker()
-        releaseMediaPlayerOnly()
 
-        // Ensure foreground service & MediaSession activate immediately to satisfy Android 12+ FG timing
+        // Activate foreground service immediately to comply with Android 12+ foreground timing
         publishMediaSessionAndNotification(isPlaying = true, positionMs = currentPositionMs)
 
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-        isPlayerPrepared = false
-
-        try {
-            mp.setAudioAttributes(musicAudioAttributes)
-            mp.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-
-            val dataSourceSet = configureDataSource(mp, filePath, contentUriStr, rawUriStr)
-            if (!dataSourceSet) {
-                releaseWakeLock()
-                lastIsPlaying = false
-                publishMediaSessionAndNotification(isPlaying = false, positionMs = 0L)
-                emitNativeAudioState(isPlaying = false, positionMs = 0L, durationMs = currentDurationMs, ended = false)
-                return
-            }
-
-            mp.setOnPreparedListener { preparedPlayer ->
-                if (mediaPlayer !== preparedPlayer) return@setOnPreparedListener
-                isPlayerPrepared = true
-                val realDur = preparedPlayer.duration.toLong()
-                if (realDur > 0L) {
-                    currentDurationMs = realDur
-                }
-                if (pendingStartTimeMs > 0L && (currentDurationMs <= 0L || pendingStartTimeMs < currentDurationMs)) {
-                    try {
-                        preparedPlayer.seekTo(pendingStartTimeMs.toInt())
-                    } catch (_: Exception) {
-                        // Ignore initial seek errors
-                    }
-                }
-                pendingStartTimeMs = 0L
-
-                applyPlaybackSpeedToPlayer(preparedPlayer, currentRate)
-                requestStableAudioFocus()
-                acquireWakeLock()
-
-                try {
-                    preparedPlayer.setVolume(1.0f, 1.0f)
-                    preparedPlayer.start()
-                    lastIsPlaying = true
-                } catch (_: Exception) {
-                    lastIsPlaying = false
-                    releaseWakeLock()
-                }
-
-                val posNow = try {
-                    preparedPlayer.currentPosition.toLong().coerceAtLeast(0L)
-                } catch (_: Exception) {
-                    currentPositionMs
-                }
-                currentPositionMs = posNow
-                publishMediaSessionAndNotification(isPlaying = lastIsPlaying, positionMs = posNow)
-                emitNativeAudioState(
-                    isPlaying = lastIsPlaying,
-                    positionMs = posNow,
-                    durationMs = currentDurationMs,
-                    ended = false
-                )
-                if (lastIsPlaying) {
-                    startPositionTicker()
-                }
-            }
-
-            mp.setOnCompletionListener { completedPlayer ->
-                if (mediaPlayer !== completedPlayer) return@setOnCompletionListener
-                stopPositionTicker()
-                lastIsPlaying = false
-                releaseWakeLock()
-                val finalPos = currentDurationMs.coerceAtLeast(currentPositionMs)
-                currentPositionMs = finalPos
-                publishMediaSessionAndNotification(isPlaying = false, positionMs = finalPos)
-                emitNativeAudioState(
-                    isPlaying = false,
-                    positionMs = finalPos,
-                    durationMs = currentDurationMs,
-                    ended = true
-                )
-            }
-
-            mp.setOnErrorListener { erroredPlayer, _, _ ->
-                if (mediaPlayer !== erroredPlayer) return@setOnErrorListener true
-                stopPositionTicker()
-                isPlayerPrepared = false
-                lastIsPlaying = false
-                releaseWakeLock()
-                publishMediaSessionAndNotification(isPlaying = false, positionMs = currentPositionMs)
-                emitNativeAudioState(
-                    isPlaying = false,
-                    positionMs = currentPositionMs,
-                    durationMs = currentDurationMs,
-                    ended = false
-                )
-                true
-            }
-
-            mp.prepareAsync()
-        } catch (_: Exception) {
-            stopPositionTicker()
-            isPlayerPrepared = false
-            lastIsPlaying = false
+        val mediaUri = resolvePlayableUri(filePath, contentUriStr, rawUriStr)
+        if (mediaUri == null) {
             releaseWakeLock()
+            lastIsPlaying = false
             publishMediaSessionAndNotification(isPlaying = false, positionMs = 0L)
-            emitNativeAudioState(isPlaying = false, positionMs = 0L, durationMs = currentDurationMs, ended = false)
+            emitNativeAudioState(
+                isPlaying = false,
+                positionMs = 0L,
+                durationMs = currentDurationMs,
+                ended = false,
+                forceEmit = true
+            )
+            return
+        }
+
+        val player = ensureExoPlayer()
+        requestStableAudioFocus()
+        acquireWakeLock()
+
+        volumeAnimator?.cancel()
+        volumeAnimator = null
+        player.volume = FULL_VOLUME
+        player.playbackParameters = PlaybackParameters(currentRate)
+        player.setMediaItem(MediaItem.fromUri(mediaUri), startTimeMs)
+        player.prepare()
+        player.playWhenReady = true
+        lastIsPlaying = true
+
+        emitNativeAudioState(
+            isPlaying = true,
+            positionMs = startTimeMs,
+            durationMs = currentDurationMs,
+            ended = false,
+            forceEmit = true
+        )
+        if (isActivityInForeground) {
+            startPositionTicker()
         }
     }
 
-    private fun configureDataSource(
-        mp: MediaPlayer,
+    private fun resolvePlayableUri(
         filePath: String,
         contentUriStr: String,
         rawUriStr: String
-    ): Boolean {
+    ): Uri? {
         if (filePath.isNotEmpty()) {
             val f = File(filePath)
             if (f.exists() && f.canRead()) {
-                try {
-                    mp.setDataSource(f.absolutePath)
-                    return true
-                } catch (_: Exception) {
-                    // Fall through to contentUri / rawUri
-                }
+                return Uri.fromFile(f)
             }
         }
         if (contentUriStr.startsWith("content://")) {
-            try {
-                mp.setDataSource(applicationContext, Uri.parse(contentUriStr))
-                return true
-            } catch (_: Exception) {
-                // Fall through to rawUri
-            }
+            return Uri.parse(contentUriStr)
         }
         if (rawUriStr.isNotEmpty()) {
-            try {
-                when {
-                    rawUriStr.startsWith("content://") -> {
-                        mp.setDataSource(applicationContext, Uri.parse(rawUriStr))
-                        return true
-                    }
-                    rawUriStr.startsWith("file://") -> {
-                        val decoded = Uri.parse(rawUriStr).path
-                        if (!decoded.isNullOrBlank() && File(decoded).exists()) {
-                            mp.setDataSource(decoded)
-                            return true
-                        }
-                    }
-                    rawUriStr.startsWith("http://") || rawUriStr.startsWith("https://") -> {
-                        mp.setDataSource(rawUriStr)
-                        return true
-                    }
-                    File(rawUriStr).exists() -> {
-                        mp.setDataSource(rawUriStr)
-                        return true
-                    }
-                }
-            } catch (_: Exception) {
-                return false
+            return when {
+                rawUriStr.startsWith("content://") -> Uri.parse(rawUriStr)
+                rawUriStr.startsWith("file://") -> Uri.parse(rawUriStr)
+                rawUriStr.startsWith("http://") || rawUriStr.startsWith("https://") -> Uri.parse(rawUriStr)
+                File(rawUriStr).exists() -> Uri.fromFile(File(rawUriStr))
+                else -> null
             }
         }
-        return false
+        return null
     }
 
-    private fun pauseNativePlayback(notifyTransport: Boolean) {
+    private fun pauseNativePlayback(notifyTransport: Boolean, clearTransientFlag: Boolean) {
         stopPositionTicker()
-        pausedByTransientFocusLoss = false
-        val mp = mediaPlayer
-        if (mp != null && isPlayerPrepared) {
-            try {
-                if (mp.isPlaying) {
-                    mp.pause()
-                }
-                currentPositionMs = mp.currentPosition.toLong().coerceAtLeast(0L)
-            } catch (_: Exception) {
-                // Ignore pause errors
-            }
+        if (clearTransientFlag) {
+            wasPausedByTransientLoss = false
+        }
+        val player = exoPlayer
+        if (player != null) {
+            player.playWhenReady = false
+            player.pause()
+            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
         }
         lastIsPlaying = false
         releaseWakeLock()
@@ -521,7 +621,8 @@ class MadaAudioService : Service() {
             isPlaying = false,
             positionMs = currentPositionMs,
             durationMs = currentDurationMs,
-            ended = false
+            ended = false,
+            forceEmit = true
         )
         if (notifyTransport) {
             transportListener?.invoke("pause", null)
@@ -529,36 +630,34 @@ class MadaAudioService : Service() {
     }
 
     private fun resumeNativePlayback(notifyTransport: Boolean) {
-        val mp = mediaPlayer
-        if (mp == null || !isPlayerPrepared) {
+        val player = exoPlayer
+        if (player == null) {
             if (notifyTransport) {
                 transportListener?.invoke("play", null)
             }
             return
         }
-        pausedByTransientFocusLoss = false
+        wasPausedByTransientLoss = false
         requestStableAudioFocus()
         acquireWakeLock()
-        try {
-            mp.setVolume(1.0f, 1.0f)
-            applyPlaybackSpeedToPlayer(mp, currentRate)
-            if (!mp.isPlaying) {
-                mp.start()
-            }
-            lastIsPlaying = true
-            currentPositionMs = mp.currentPosition.toLong().coerceAtLeast(0L)
-        } catch (_: Exception) {
-            lastIsPlaying = false
-            releaseWakeLock()
+        player.playbackParameters = PlaybackParameters(currentRate)
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.seekTo(0L)
         }
-        publishMediaSessionAndNotification(isPlaying = lastIsPlaying, positionMs = currentPositionMs)
+        player.playWhenReady = true
+        player.play()
+        lastIsPlaying = true
+        currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+
+        publishMediaSessionAndNotification(isPlaying = true, positionMs = currentPositionMs)
         emitNativeAudioState(
-            isPlaying = lastIsPlaying,
+            isPlaying = true,
             positionMs = currentPositionMs,
             durationMs = currentDurationMs,
-            ended = false
+            ended = false,
+            forceEmit = true
         )
-        if (lastIsPlaying) {
+        if (isActivityInForeground) {
             startPositionTicker()
         }
         if (notifyTransport) {
@@ -573,61 +672,26 @@ class MadaAudioService : Service() {
             targetMs.coerceAtLeast(0L)
         }
         currentPositionMs = clampedMs
-        val mp = mediaPlayer
-        if (mp != null && isPlayerPrepared) {
-            try {
-                mp.seekTo(clampedMs.toInt())
-            } catch (_: Exception) {
-                // Ignore seek errors
-            }
-        } else {
-            pendingStartTimeMs = clampedMs
-        }
+        exoPlayer?.seekTo(clampedMs)
         publishMediaSessionAndNotification(isPlaying = lastIsPlaying, positionMs = clampedMs)
         emitNativeAudioState(
             isPlaying = lastIsPlaying,
             positionMs = clampedMs,
             durationMs = currentDurationMs,
-            ended = false
+            ended = false,
+            forceEmit = true
         )
     }
 
     private fun setNativePlaybackRate(rate: Float) {
         currentRate = rate.coerceIn(0.25f, 3.0f)
-        val mp = mediaPlayer
-        if (mp != null && isPlayerPrepared) {
-            val wasPlaying = isCurrentlyPlaying()
-            applyPlaybackSpeedToPlayer(mp, currentRate)
-            // On some OEMs setting playbackParams resumes a paused player; restore paused state if needed
-            if (!wasPlaying && isCurrentlyPlaying()) {
-                try {
-                    mp.pause()
-                } catch (_: Exception) {
-                    // Ignore
-                }
-            }
-        }
+        exoPlayer?.playbackParameters = PlaybackParameters(currentRate)
         publishMediaSessionAndNotification(isPlaying = lastIsPlaying, positionMs = currentPositionMs)
     }
 
-    private fun applyPlaybackSpeedToPlayer(mp: MediaPlayer, rate: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val params = mp.playbackParams
-                params.speed = rate
-                mp.playbackParams = params
-            } catch (_: Exception) {
-                // Ignore OEM playbackParams exceptions
-            }
-        }
-    }
-
     private fun isCurrentlyPlaying(): Boolean {
-        return try {
-            mediaPlayer?.isPlaying == true
-        } catch (_: Exception) {
-            false
-        }
+        val player = exoPlayer ?: return false
+        return player.isPlaying || player.playWhenReady
     }
 
     private fun handleUpdateIntent(intent: Intent) {
@@ -725,7 +789,9 @@ class MadaAudioService : Service() {
 
     private fun startPositionTicker() {
         mainHandler.removeCallbacks(positionTicker)
-        mainHandler.postDelayed(positionTicker, TICK_INTERVAL_MS)
+        if (isActivityInForeground) {
+            mainHandler.postDelayed(positionTicker, TICK_INTERVAL_MS)
+        }
     }
 
     private fun stopPositionTicker() {
@@ -736,8 +802,10 @@ class MadaAudioService : Service() {
         isPlaying: Boolean,
         positionMs: Long,
         durationMs: Long,
-        ended: Boolean
+        ended: Boolean,
+        forceEmit: Boolean
     ) {
+        if (!forceEmit && !isActivityInForeground) return
         stateListener?.invoke(
             isPlaying,
             positionMs.coerceAtLeast(0L) / 1000.0,
@@ -753,7 +821,7 @@ class MadaAudioService : Service() {
         try {
             val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(musicAudioAttributes)
+                    .setAudioAttributes(systemAudioAttributes)
                     .setAcceptsDelayedFocusGain(true)
                     .setWillPauseWhenDucked(false)
                     .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
@@ -787,7 +855,7 @@ class MadaAudioService : Service() {
             // Ignore abandon errors
         }
         hasAudioFocus = false
-        pausedByTransientFocusLoss = false
+        wasPausedByTransientLoss = false
     }
 
     private fun acquireWakeLock() {
@@ -820,23 +888,19 @@ class MadaAudioService : Service() {
         }
     }
 
-    private fun releaseMediaPlayerOnly() {
-        val mp = mediaPlayer
-        mediaPlayer = null
-        isPlayerPrepared = false
-        if (mp != null) {
+    private fun releaseExoPlayer() {
+        volumeAnimator?.cancel()
+        volumeAnimator = null
+        val player = exoPlayer
+        exoPlayer = null
+        if (player != null) {
             try {
-                if (mp.isPlaying) {
-                    mp.stop()
-                }
+                player.removeListener(exoPlayerListener)
+                player.stop()
+                player.clearMediaItems()
+                player.release()
             } catch (_: Exception) {
-                // Ignore stop errors
-            }
-            try {
-                mp.reset()
-                mp.release()
-            } catch (_: Exception) {
-                // Ignore release errors
+                // Ignore ExoPlayer release errors
             }
         }
     }
@@ -979,7 +1043,7 @@ class MadaAudioService : Service() {
         stopPositionTicker()
         isNativeEngineActive = false
         lastIsPlaying = false
-        releaseMediaPlayerOnly()
+        releaseExoPlayer()
         releaseWakeLock()
         abandonStableAudioFocus()
 
@@ -1016,11 +1080,14 @@ class MadaAudioService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeServiceInstance === this) {
+            activeServiceInstance = null
+        }
         isServiceRunning = false
         isForegroundActive = false
         isNativeEngineActive = false
         stopPositionTicker()
-        releaseMediaPlayerOnly()
+        releaseExoPlayer()
         releaseWakeLock()
         abandonStableAudioFocus()
         try {
