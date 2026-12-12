@@ -161,3 +161,18 @@ export function resolvePlaylistVideos(
   }
   return resolved;
 }
+
+export function resolvePlaylistAudio(
+  playlist: VideoPlaylist,
+  allMediaItems: MediaItem[]
+): MediaItem[] {
+  const itemMap = new Map(allMediaItems.map((m) => [m.id, m]));
+  const resolved: MediaItem[] = [];
+  for (const id of playlist.videoIds) {
+    const found = itemMap.get(id);
+    if (found && found.kind === 'audio') {
+      resolved.push(found);
+    }
+  }
+  return resolved;
+}

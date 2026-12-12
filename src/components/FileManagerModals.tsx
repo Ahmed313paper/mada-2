@@ -19,6 +19,7 @@ import { MirvaSheet } from './MirvaSheet';
 interface RenameModalProps {
   open: boolean;
   isFolder: boolean;
+  isAudio?: boolean;
   initialValue: string;
   language: AppLanguage;
   onClose: () => void;
@@ -28,6 +29,7 @@ interface RenameModalProps {
 export const RenameItemModal: React.FC<RenameModalProps> = ({
   open,
   isFolder,
+  isAudio = false,
   initialValue,
   language,
   onClose,
@@ -51,7 +53,13 @@ export const RenameItemModal: React.FC<RenameModalProps> = ({
     <MirvaSheet
       open={open}
       onClose={onClose}
-      title={isFolder ? t.fileManager.renameFolderTitle : t.fileManager.renameVideoTitle}
+      title={
+        isFolder
+          ? t.fileManager.renameFolderTitle
+          : isAudio
+            ? t.fileManager.renameAudioTitle
+            : t.fileManager.renameVideoTitle
+      }
       maxWidthClass="md:max-w-md"
     >
       <form onSubmit={handleSubmit} data-testid="rename-modal-form" className="space-y-4">
@@ -207,6 +215,7 @@ interface DeleteConfirmModalProps {
   open: boolean;
   selectedCount: number;
   isFolders: boolean;
+  isAudio?: boolean;
   language: AppLanguage;
   onClose: () => void;
   onConfirmDelete: () => void;
@@ -216,6 +225,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   open,
   selectedCount,
   isFolders,
+  isAudio = false,
   language,
   onClose,
   onConfirmDelete,
@@ -235,7 +245,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             <Trash2 className="w-5 h-5" />
           </span>
           <p className="text-sm text-[var(--mada-text)] leading-relaxed pt-1">
-            {t.fileManager.deleteConfirmBody(selectedCount, isFolders)}
+            {t.fileManager.deleteConfirmBody(selectedCount, isFolders, isAudio)}
           </p>
         </div>
 

@@ -50,7 +50,9 @@ export interface SubtitleCue {
   text: string;
 }
 
-export type MusicSubTab = 'all' | 'folders' | 'artists' | 'favorites';
+export type MusicSubTab = 'all' | 'folders' | 'artists' | 'playlists' | 'favorites';
+
+export type AudioRepeatMode = 'off' | 'all' | 'one';
 
 export type EqualizerPresetId =
   | 'normal'
@@ -85,6 +87,7 @@ export interface MediaItem {
   isSample?: boolean;
   hasNomedia?: boolean;
   posterGradient?: string;
+  artworkUri?: string;
   defaultLrc?: string;
   defaultSrt?: string;
 }

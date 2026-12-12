@@ -17,6 +17,7 @@ import {
   AppTab,
   AppTheme,
   AudioDspState,
+  AudioRepeatMode,
   MediaItem,
   MiniPlayerState,
   PinAccentColor,
@@ -43,7 +44,12 @@ import {
   resolvePlaylistVideos,
 } from './utils/libraryFilters';
 import { filterAudioTracks, sortAudioTracks } from './utils/musicGrouping';
-import { resolveSmartPreviousAction } from './utils/playerControls';
+import {
+  buildMusicPlayQueue,
+  cycleRepeatMode,
+  resolveNextTrackInQueue,
+  resolvePrevTrackInQueue,
+} from './utils/musicPlayback';
 import { LONG_PRESS_POST_TRIGGER_GRACE_MS } from './utils/longPressSelection';
 import {
   buildCopyFolderTarget,
@@ -82,7 +88,11 @@ import {
   VideoSelectionState,
   VideoTab,
 } from './components/VideoTab';
-import { MusicTab } from './components/MusicTab';
+import {
+  MusicFileModalKind,
+  MusicSelectionState,
+  MusicTab,
+} from './components/MusicTab';
 import { SettingsSheetKind, SettingsTab } from './components/SettingsTab';
 import { SmartDownloadModal } from './components/SmartDownloadModal';
 import {
@@ -91,7 +101,11 @@ import {
   PlayerPopoverKind,
   VideoPlayerModal,
 } from './components/VideoPlayerModal';
-import { MusicStudioModal } from './components/MusicStudioModal';
+import {
+  AudioStudioSheetTab,
+  MusicStudioModal,
+  NowPlayingSheetKind,
+} from './components/MusicStudioModal';
 import { FloatingResumePill } from './components/FloatingResumePill';
 import { MiniPlayerBar } from './components/MiniPlayerBar';
 import {
@@ -199,6 +213,12 @@ export default function App() {
     keys: [],
   });
   const [videoFileModal, setVideoFileModal] = useState<VideoFileModalKind>(null);
+  const [musicSelection, setMusicSelection] = useState<MusicSelectionState>({
+    mode: null,
+    keys: [],
+  });
+  const [musicFileModal, setMusicFileModal] = useState<MusicFileModalKind>(null);
+  const [expandedMusicGroupId, setExpandedMusicGroupId] = useState<string | null>(null);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [clipboardItems, setClipboardItems] = useState<MediaItem[]>([]);
 
@@ -209,6 +229,13 @@ export default function App() {
   const [videoDrawerSubModal, setVideoDrawerSubModal] = useState<PlayerDrawerSubModal>('none');
   const [miniPlayer, setMiniPlayer] = useState<MiniPlayerState | null>(null);
   const [musicStudioOpen, setMusicStudioOpen] = useState(false);
+  const [nowPlayingSheet, setNowPlayingSheet] = useState<NowPlayingSheetKind>('none');
+  const [nowPlayingStudioTab, setNowPlayingStudioTab] = useState<AudioStudioSheetTab>('eq');
+  const [musicQueueIds, setMusicQueueIds] = useState<string[]>([]);
+  const [musicShuffle, setMusicShuffle] = useState(false);
+  const [musicRepeatMode, setMusicRepeatMode] = useState<AudioRepeatMode>('off');
+  const [audioSleepRemainingSec, setAudioSleepRemainingSec] = useState(0);
+  const [audioSleepAtEndOfTrack, setAudioSleepAtEndOfTrack] = useState(false);
 
   // A-B Repeat Loop state for Audio Studio
   const [loopA, setLoopA] = useState<number | null>(null);
@@ -435,6 +462,13 @@ export default function App() {
     videoSelection.mode !== null &&
     videoSelection.keys.length > 0;
 
+  const isMusicSelectionMode =
+    activeTab === 'music' &&
+    musicSelection.mode !== null &&
+    musicSelection.keys.length > 0;
+
+  const isAnySelectionMode = isVideoSelectionMode || isMusicSelectionMode;
+
   const getCapacitorApp = useCallback(async () => {
     if (!Capacitor.isNativePlatform()) return null;
     try {
@@ -454,6 +488,9 @@ export default function App() {
         onBack: () => {
           setVideoSelection({ mode: null, keys: [] });
           setVideoFileModal(null);
+          setMusicSelection({ mode: null, keys: [] });
+          setMusicFileModal(null);
+          setExpandedMusicGroupId(null);
           setSelectedPlaylistId(null);
           setSettingsSheet(null);
           setActiveTab('video');
@@ -468,9 +505,22 @@ export default function App() {
         },
       },
       {
+        id: 'music-expanded-group',
+        active: activeTab === 'music' && expandedMusicGroupId !== null,
+        onBack: () => {
+          setMusicSelection({ mode: null, keys: [] });
+          setExpandedMusicGroupId(null);
+        },
+      },
+      {
         id: 'video-selection',
         active: isVideoSelectionMode,
         onBack: () => setVideoSelection({ mode: null, keys: [] }),
+      },
+      {
+        id: 'music-selection',
+        active: isMusicSelectionMode,
+        onBack: () => setMusicSelection({ mode: null, keys: [] }),
       },
       {
         id: 'settings-sheet',
@@ -484,6 +534,11 @@ export default function App() {
           setSelectedPlaylistId(null);
           setVideoFileModal(null);
         },
+      },
+      {
+        id: 'music-file-modal',
+        active: activeTab === 'music' && musicFileModal !== null,
+        onBack: () => setMusicFileModal(null),
       },
       {
         id: 'playlist-detail-view',
@@ -516,7 +571,15 @@ export default function App() {
       {
         id: 'music-studio',
         active: musicStudioOpen,
-        onBack: () => setMusicStudioOpen(false),
+        onBack: () => {
+          setNowPlayingSheet('none');
+          setMusicStudioOpen(false);
+        },
+      },
+      {
+        id: 'now-playing-sheet',
+        active: musicStudioOpen && nowPlayingSheet !== 'none',
+        onBack: () => setNowPlayingSheet('none'),
       },
       {
         id: 'video-player',
@@ -819,7 +882,22 @@ export default function App() {
     }
   };
 
-  const handleSelectAllInVideoTab = () => {
+  const handleSelectAllInCurrentTab = () => {
+    if (activeTab === 'music') {
+      const allAudio = sortAudioTracks(
+        filterAudioTracks(visibleMediaItems, 'all', favoriteSet),
+        sortConfig,
+        language
+      );
+      if (musicSelection.mode === 'folder') {
+        const folderKeys = Array.from(new Set(allAudio.map((a) => a.folderPath || '/Music')));
+        setMusicSelection({ mode: 'folder', keys: folderKeys });
+      } else {
+        setMusicSelection({ mode: 'audio', keys: allAudio.map((a) => a.id) });
+      }
+      return;
+    }
+
     if (selectedFolderPath) {
       const folder = sortedFolders.find((f) => f.folderPath === selectedFolderPath);
       if (!folder) return;
@@ -981,9 +1059,47 @@ export default function App() {
     handlePlayVideo(targetItem, saved);
   };
 
-  const handlePlayAudioTrack = (track: MediaItem, openStudio = false) => {
+  const orderedAudioTracks = useMemo(
+    () =>
+      sortAudioTracks(
+        filterAudioTracks(visibleMediaItems, 'all', favoriteSet),
+        sortConfig,
+        language
+      ),
+    [visibleMediaItems, favoriteSet, sortConfig, language]
+  );
+
+  const audioById = useMemo(
+    () => new Map(orderedAudioTracks.map((tr) => [tr.id, tr])),
+    [orderedAudioTracks]
+  );
+
+  const activeQueueTracks = useMemo(() => {
+    if (musicQueueIds.length === 0) return orderedAudioTracks;
+    const resolved = musicQueueIds
+      .map((id) => audioById.get(id))
+      .filter((tr): tr is MediaItem => Boolean(tr));
+    return resolved.length > 0 ? resolved : orderedAudioTracks;
+  }, [musicQueueIds, audioById, orderedAudioTracks]);
+
+  const activeQueueIds = useMemo(
+    () => activeQueueTracks.map((tr) => tr.id),
+    [activeQueueTracks]
+  );
+
+  const handlePlayAudioTrack = (
+    track: MediaItem,
+    openStudio = false,
+    queueContext?: MediaItem[]
+  ) => {
     setLoopA(null);
     setLoopB(null);
+    if (queueContext && queueContext.length > 0) {
+      setMusicQueueIds(buildMusicPlayQueue(queueContext, track.id, musicShuffle));
+    } else if (!activeQueueIds.includes(track.id)) {
+      setMusicQueueIds(buildMusicPlayQueue(orderedAudioTracks, track.id, musicShuffle));
+    }
+
     setMiniPlayer((prev) => {
       if (prev && prev.item.id === track.id) {
         if (openStudio) {
@@ -1006,6 +1122,51 @@ export default function App() {
     });
   };
 
+  const handlePlayAllMusic = (tracksToPlay: MediaItem[], shuffle: boolean) => {
+    if (tracksToPlay.length === 0) return;
+    const nextIds = buildMusicPlayQueue(
+      tracksToPlay,
+      shuffle ? undefined : tracksToPlay[0].id,
+      shuffle
+    );
+    const firstTrack = tracksToPlay.find((tr) => tr.id === nextIds[0]) || tracksToPlay[0];
+    setMusicShuffle(shuffle);
+    setMusicQueueIds(nextIds);
+    setLoopA(null);
+    setLoopB(null);
+    setMiniPlayer({
+      item: firstTrack,
+      isPlaying: true,
+      positionSec: 0,
+      durationSec: Math.max(0.2, firstTrack.durationMs / 1000),
+      playbackRate: 1,
+      mode: 'audio',
+    });
+  };
+
+  const handleOpenTrimmerForTrack = (track: MediaItem) => {
+    setLoopA(null);
+    setLoopB(null);
+    if (!activeQueueIds.includes(track.id)) {
+      setMusicQueueIds(buildMusicPlayQueue(orderedAudioTracks, track.id, musicShuffle));
+    }
+    setMiniPlayer((prev) =>
+      prev && prev.item.id === track.id
+        ? prev
+        : {
+            item: track,
+            isPlaying: false,
+            positionSec: 0,
+            durationSec: Math.max(0.2, track.durationMs / 1000),
+            playbackRate: 1,
+            mode: 'audio',
+          }
+    );
+    setNowPlayingStudioTab('trimmer');
+    setNowPlayingSheet('studio');
+    setMusicStudioOpen(true);
+  };
+
   const handleSeekAudio = (sec: number) => {
     const el = audioElRef.current;
     if (el) {
@@ -1014,43 +1175,89 @@ export default function App() {
     setMiniPlayer((prev) => (prev ? { ...prev, positionSec: Math.max(0, sec) } : null));
   };
 
-  const orderedAudioTracks = useMemo(
-    () =>
-      sortAudioTracks(
-        filterAudioTracks(visibleMediaItems, 'all', favoriteSet),
-        sortConfig,
-        language
-      ),
-    [visibleMediaItems, favoriteSet, sortConfig, language]
-  );
-
   const currentAudioIndex = useMemo(() => {
     if (!miniPlayer || miniPlayer.item.kind !== 'audio') return -1;
-    return orderedAudioTracks.findIndex((tr) => tr.id === miniPlayer.item.id);
-  }, [miniPlayer, orderedAudioTracks]);
+    return activeQueueIds.indexOf(miniPlayer.item.id);
+  }, [miniPlayer, activeQueueIds]);
 
-  const hasPrevAudioTrack = currentAudioIndex > 0;
+  const hasPrevAudioTrack =
+    currentAudioIndex > 0 || (musicRepeatMode === 'all' && activeQueueIds.length > 1);
   const hasNextAudioTrack =
-    currentAudioIndex >= 0 && currentAudioIndex + 1 < orderedAudioTracks.length;
+    currentAudioIndex >= 0 &&
+    (currentAudioIndex + 1 < activeQueueIds.length ||
+      (musicRepeatMode !== 'off' && activeQueueIds.length > 0));
 
   const handleAudioPrev = () => {
     if (!miniPlayer) return;
     const el = audioElRef.current;
     const pos = el ? el.currentTime : miniPlayer.positionSec;
-    const action = resolveSmartPreviousAction(pos, hasPrevAudioTrack);
-    if (action === 'restart') {
+    const res = resolvePrevTrackInQueue(
+      activeQueueIds,
+      miniPlayer.item.id,
+      pos,
+      musicRepeatMode
+    );
+    if (res.restartCurrent) {
       handleSeekAudio(0);
-    } else if (hasPrevAudioTrack) {
-      const prevTrack = orderedAudioTracks[currentAudioIndex - 1];
+    } else if (res.prevId) {
+      const prevTrack = audioById.get(res.prevId);
       if (prevTrack) handlePlayAudioTrack(prevTrack, false);
     }
   };
 
   const handleAudioNext = () => {
-    if (!hasNextAudioTrack) return;
-    const nextTrack = orderedAudioTracks[currentAudioIndex + 1];
-    if (nextTrack) handlePlayAudioTrack(nextTrack, false);
+    if (!miniPlayer) return;
+    const res = resolveNextTrackInQueue(
+      activeQueueIds,
+      miniPlayer.item.id,
+      musicRepeatMode
+    );
+    if (res.restartCurrent) {
+      handleSeekAudio(0);
+      setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true } : null));
+    } else if (res.nextId) {
+      const nextTrack = audioById.get(res.nextId);
+      if (nextTrack) handlePlayAudioTrack(nextTrack, false);
+    }
   };
+
+  const handleToggleShuffle = () => {
+    const nextShuffle = !musicShuffle;
+    setMusicShuffle(nextShuffle);
+    const base = activeQueueTracks.length > 0 ? activeQueueTracks : orderedAudioTracks;
+    setMusicQueueIds(buildMusicPlayQueue(base, miniPlayer?.item.id, nextShuffle));
+  };
+
+  const handleCycleRepeat = () => {
+    setMusicRepeatMode((prev) => cycleRepeatMode(prev));
+  };
+
+  const handleSetAudioSleepTimer = (minutes: number | null, endOfTrack = false) => {
+    if (endOfTrack) {
+      setAudioSleepAtEndOfTrack(true);
+      setAudioSleepRemainingSec(0);
+    } else if (minutes && minutes > 0) {
+      setAudioSleepAtEndOfTrack(false);
+      setAudioSleepRemainingSec(minutes * 60);
+    } else {
+      setAudioSleepAtEndOfTrack(false);
+      setAudioSleepRemainingSec(0);
+    }
+  };
+
+  useEffect(() => {
+    if (audioSleepRemainingSec <= 0 || !miniPlayer?.isPlaying) return;
+    const timer = window.setInterval(() => {
+      setAudioSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          setMiniPlayer((mp) => (mp ? { ...mp, isPlaying: false } : null));
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [audioSleepRemainingSec, miniPlayer?.isPlaying]);
 
   useMediaSession({
     enabled: !activeVideo,
@@ -1145,18 +1352,22 @@ export default function App() {
   const showResumePill =
     activeTab === 'video' &&
     !activeVideo &&
-    !isVideoSelectionMode &&
+    !isAnySelectionMode &&
     gestureSettings.autoResumeEnabled &&
     Boolean(resumeState) &&
     (!miniPlayer || miniPlayer.item.id !== resumeState?.mediaId);
 
-  const mainBottomPadding = isVideoSelectionMode
+  const mainBottomPadding = isAnySelectionMode
     ? 'pb-60'
     : miniPlayer
       ? 'pb-44'
       : showResumePill
         ? 'pb-36'
         : 'pb-28';
+
+  const activeSelectionCount = isVideoSelectionMode
+    ? videoSelection.keys.length
+    : musicSelection.keys.length;
 
   return (
     <div
@@ -1197,6 +1408,32 @@ export default function App() {
           );
         }}
         onEnded={() => {
+          if (audioSleepAtEndOfTrack) {
+            setAudioSleepAtEndOfTrack(false);
+            setMiniPlayer((prev) =>
+              prev ? { ...prev, isPlaying: false, positionSec: 0 } : null
+            );
+            return;
+          }
+          if (miniPlayer?.item.kind === 'audio') {
+            const res = resolveNextTrackInQueue(
+              activeQueueIds,
+              miniPlayer.item.id,
+              musicRepeatMode
+            );
+            if (res.restartCurrent) {
+              handleSeekAudio(0);
+              setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: true } : null));
+              return;
+            }
+            if (res.nextId) {
+              const nextTrack = audioById.get(res.nextId);
+              if (nextTrack) {
+                handlePlayAudioTrack(nextTrack, false);
+                return;
+              }
+            }
+          }
           setMiniPlayer((prev) =>
             prev ? { ...prev, isPlaying: false, positionSec: 0 } : null
           );
@@ -1210,14 +1447,14 @@ export default function App() {
 
       {/* Sticky Top Header (transforms into Contextual Selection Bar when selecting) */}
       <header className="sticky top-0 z-30 mada-header h-[58px] px-3 md:px-6 flex items-center justify-between gap-2">
-        {isVideoSelectionMode ? (
+        {isAnySelectionMode ? (
           <div
             data-testid="contextual-selection-header"
             className="w-full flex items-center justify-between gap-2"
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="inline-flex items-center px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-xs font-bold text-emerald-400 tabular-nums whitespace-nowrap">
-                {t.fileManager.selectedCount(videoSelection.keys.length)}
+                {t.fileManager.selectedCount(activeSelectionCount)}
               </span>
             </div>
 
@@ -1225,7 +1462,7 @@ export default function App() {
               <button
                 type="button"
                 data-testid="btn-select-all"
-                onClick={handleSelectAllInVideoTab}
+                onClick={handleSelectAllInCurrentTab}
                 className="min-h-[40px] px-3 rounded-xl mada-elevated hover:border-emerald-500/50 text-xs font-semibold text-[var(--mada-text)] flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <CheckCheck className="w-4 h-4 text-emerald-500" />
@@ -1242,6 +1479,7 @@ export default function App() {
                     return;
                   }
                   setVideoSelection({ mode: null, keys: [] });
+                  setMusicSelection({ mode: null, keys: [] });
                 }}
                 className="min-h-[40px] px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-400 flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
@@ -1366,11 +1604,29 @@ export default function App() {
             activeTrackId={miniPlayer?.item.id}
             isPlaying={Boolean(miniPlayer?.isPlaying)}
             favoriteIds={favoriteSet}
+            playlists={videoPlaylists}
             sortConfig={sortConfig}
             language={language}
+            expandedGroupId={expandedMusicGroupId}
+            selection={musicSelection}
+            activeFileModal={musicFileModal}
+            onSelectExpandedGroupId={setExpandedMusicGroupId}
+            onChangeSelection={setMusicSelection}
+            onSetActiveFileModal={setMusicFileModal}
+            onLongPressSelectionActivated={(ts) => {
+              lastLongPressTriggeredAtRef.current = ts;
+            }}
             onPlayTrack={handlePlayAudioTrack}
+            onPlayAll={handlePlayAllMusic}
+            onOpenTrimmerForTrack={handleOpenTrimmerForTrack}
             onToggleFavorite={handleToggleFavorite}
-            onOpenStudio={() => setMusicStudioOpen(true)}
+            onRenameFolder={handleRenameFolder}
+            onRenameTrack={handleRenameVideo}
+            onDeleteItems={handleDeleteItems}
+            onAddToExistingPlaylist={handleAddToExistingPlaylist}
+            onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
+            onCreateEmptyPlaylist={handleCreateEmptyPlaylist}
+            onOpenSortModal={() => setSortModalOpen(true)}
             onOpenImportModal={() => setImportModalOpen(true)}
           />
         )}
@@ -1406,38 +1662,37 @@ export default function App() {
         />
       )}
 
-      {/* Persistent Mini-Player right above bottom tabs */}
-      <MiniPlayerBar
-        state={miniPlayer}
-        language={language}
-        hasPrevTrack={miniPlayer?.item.kind === 'audio' ? hasPrevAudioTrack : false}
-        onPrevTrack={miniPlayer?.item.kind === 'audio' ? handleAudioPrev : undefined}
-        onTogglePlay={() =>
-          setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: !prev.isPlaying } : null))
-        }
-        onExpand={(mini) => {
-          if (mini.item.kind === 'video') {
-            setMiniPlayer(null);
-            handlePlayVideo(mini.item, {
-              mediaId: mini.item.id,
-              title: mini.item.title,
-              uri: mini.item.uri,
-              folderPath: mini.item.folderPath,
-              positionSec: mini.positionSec,
-              durationSec: mini.durationSec,
-              playbackRate: mini.playbackRate,
-              subtitlesEnabled:
-                resumeState?.mediaId === mini.item.id ? resumeState.subtitlesEnabled : false,
-            });
-          } else {
-            setMusicStudioOpen(true);
+      {/* Persistent Mini-Player right above bottom tabs (hidden during selection mode so action dock stays unobstructed) */}
+      {!isAnySelectionMode && (
+        <MiniPlayerBar
+          state={miniPlayer}
+          language={language}
+          hasNextTrack={miniPlayer?.item.kind === 'audio' ? hasNextAudioTrack : false}
+          onTogglePlay={() =>
+            setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: !prev.isPlaying } : null))
           }
-        }}
-        onClose={() => {
-          setMusicStudioOpen(false);
-          setMiniPlayer(null);
-        }}
-      />
+          onNextTrack={miniPlayer?.item.kind === 'audio' ? handleAudioNext : undefined}
+          onExpand={(mini) => {
+            if (mini.item.kind === 'video') {
+              setMiniPlayer(null);
+              handlePlayVideo(mini.item, {
+                mediaId: mini.item.id,
+                title: mini.item.title,
+                uri: mini.item.uri,
+                folderPath: mini.item.folderPath,
+                positionSec: mini.positionSec,
+                durationSec: mini.durationSec,
+                playbackRate: mini.playbackRate,
+                subtitlesEnabled:
+                  resumeState?.mediaId === mini.item.id ? resumeState.subtitlesEnabled : false,
+              });
+            } else {
+              setNowPlayingSheet('none');
+              setMusicStudioOpen(true);
+            }
+          }}
+        />
+      )}
 
       {/* 3-Tab Bottom Navigation Bar */}
       <nav
@@ -1463,6 +1718,8 @@ export default function App() {
                 onClick={() => {
                   setVideoSelection({ mode: null, keys: [] });
                   setVideoFileModal(null);
+                  setMusicSelection({ mode: null, keys: [] });
+                  setMusicFileModal(null);
                   setSelectedPlaylistId(null);
                   setActiveTab(tab.id);
                 }}
@@ -1604,31 +1861,50 @@ export default function App() {
       <MusicStudioModal
         open={musicStudioOpen}
         track={miniPlayer?.item.kind === 'audio' ? miniPlayer.item : null}
+        queueTracks={activeQueueTracks}
         isPlaying={Boolean(miniPlayer?.isPlaying)}
         positionSec={miniPlayer?.positionSec || 0}
         durationSec={miniPlayer?.durationSec || 1}
         playbackRate={miniPlayer?.playbackRate || 1}
         isFavorite={Boolean(miniPlayer && favoriteSet.has(miniPlayer.item.id))}
+        shuffleEnabled={musicShuffle}
+        repeatMode={musicRepeatMode}
+        sleepRemainingSec={audioSleepRemainingSec}
+        sleepAtEndOfTrack={audioSleepAtEndOfTrack}
         hasPrevTrack={hasPrevAudioTrack}
         hasNextTrack={hasNextAudioTrack}
         dspState={dspState}
         loopA={loopA}
         loopB={loopB}
+        playlists={videoPlaylists}
+        activeSheet={nowPlayingSheet}
+        activeStudioTab={nowPlayingStudioTab}
         language={language}
-        onClose={() => setMusicStudioOpen(false)}
+        onChangeSheet={setNowPlayingSheet}
+        onChangeStudioTab={setNowPlayingStudioTab}
+        onClose={() => {
+          setNowPlayingSheet('none');
+          setMusicStudioOpen(false);
+        }}
         onTogglePlay={() =>
           setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: !prev.isPlaying } : null))
         }
         onPrevTrack={handleAudioPrev}
         onNextTrack={handleAudioNext}
+        onSelectQueueTrack={(tr) => handlePlayAudioTrack(tr, false)}
         onSeekTo={handleSeekAudio}
         onChangeRate={(rate) =>
           setMiniPlayer((prev) => (prev ? { ...prev, playbackRate: rate } : null))
         }
+        onToggleShuffle={handleToggleShuffle}
+        onCycleRepeat={handleCycleRepeat}
+        onSetSleepTimerMinutes={handleSetAudioSleepTimer}
         onToggleFavorite={handleToggleFavorite}
         onChangeDsp={setDspState}
         onSetLoopA={setLoopA}
         onSetLoopB={setLoopB}
+        onAddToExistingPlaylist={handleAddToExistingPlaylist}
+        onCreatePlaylistAndAdd={handleCreatePlaylistAndAdd}
       />
 
       {/* Emerald Toast for Automatic Headset Disconnect Pause */}

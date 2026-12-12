@@ -99,12 +99,13 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
         }
       }
     } else if (plan.action === 'pop') {
-      pendingPopsRef.current += plan.count;
+      // A single window.history.go(-N) call dispatches exactly one popstate event.
+      pendingPopsRef.current += 1;
       pushedDepthRef.current = Math.max(0, pushedDepthRef.current - plan.count);
       try {
         window.history.go(-plan.count);
       } catch {
-        pendingPopsRef.current = Math.max(0, pendingPopsRef.current - plan.count);
+        pendingPopsRef.current = Math.max(0, pendingPopsRef.current - 1);
       }
     }
   };

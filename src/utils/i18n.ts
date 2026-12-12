@@ -81,6 +81,7 @@ export interface Translations {
     details: string;
     renameFolderTitle: string;
     renameVideoTitle: string;
+    renameAudioTitle: string;
     renamePlaceholder: string;
     saveBtn: string;
     moveTitle: string;
@@ -90,7 +91,7 @@ export interface Translations {
     newFolderPlaceholder: string;
     createAndMove: string;
     deleteConfirmTitle: string;
-    deleteConfirmBody: (n: number, isFolders: boolean) => string;
+    deleteConfirmBody: (n: number, isFolders: boolean, isAudio?: boolean) => string;
     confirmDeleteBtn: string;
     detailsTitle: string;
     detailName: string;
@@ -232,6 +233,8 @@ export interface Translations {
     title: string;
     subtitle: string;
     tracksCount: (n: number) => string;
+    playAll: string;
+    shuffleAll: string;
     emptyTitle: string;
     emptySubtitle: string;
     playInMini: string;
@@ -240,12 +243,34 @@ export interface Translations {
       all: string;
       folders: string;
       artists: string;
+      playlists: string;
       favorites: string;
     };
     favoriteAdd: string;
     favoriteRemove: string;
     openStudio: string;
     emptyFavorites: string;
+    emptyPlaylists: string;
+    trackOptions: string;
+    trimAction: string;
+    queueTitle: string;
+    emptyQueue: string;
+    sleepEndOfTrack: string;
+    seekBack10: string;
+    seekForward10: string;
+    shuffleToggle: string;
+    repeatOff: string;
+    repeatAll: string;
+    repeatOne: string;
+    nowPlayingModes: {
+      song: string;
+      lyrics: string;
+    };
+    studioSheets: {
+      eq: string;
+      speedLoop: string;
+      trimmer: string;
+    };
     studio: {
       title: string;
       tabs: {
@@ -505,6 +530,7 @@ const AR: Translations = {
     details: 'خصائص / معلومات',
     renameFolderTitle: 'إعادة تسمية المجلد',
     renameVideoTitle: 'إعادة تسمية الفيديو',
+    renameAudioTitle: 'إعادة تسمية المقطع الصوتي',
     renamePlaceholder: 'أدخل الاسم الجديد...',
     saveBtn: 'حفظ',
     moveTitle: 'نقل إلى مجلد',
@@ -514,10 +540,12 @@ const AR: Translations = {
     newFolderPlaceholder: 'اسم المجلد الجديد...',
     createAndMove: 'إنشاء ونقل',
     deleteConfirmTitle: 'تأكيد الحذف',
-    deleteConfirmBody: (n, isFolders) =>
+    deleteConfirmBody: (n, isFolders, isAudio) =>
       isFolders
         ? `هل تريد إزالة ${n} مجلد من المكتبة؟ سيتم حذف جميع المقاطع المرتبطة به من العرض الحالي.`
-        : `هل تريد حذف ${n} مقطع فيديو من المكتبة؟`,
+        : isAudio
+          ? `هل تريد حذف ${n} مقطع صوتي من المكتبة؟`
+          : `هل تريد حذف ${n} مقطع فيديو من المكتبة؟`,
     confirmDeleteBtn: 'حذف',
     detailsTitle: 'خصائص ومعلومات',
     detailName: 'الاسم',
@@ -663,21 +691,45 @@ const AR: Translations = {
   music: {
     title: 'مكتبة الموسيقى واستوديو الصوت',
     subtitle: 'المقاطع الصوتية من 0.1 ثانية إلى ساعات — مع موازن 5 نطاقات وقصّ بدقة 0.1 ثانية',
-    tracksCount: (n) => (n === 1 ? 'مقطع صوتي واحد' : `${n} مقاطع صوتية`),
+    tracksCount: (n) => (n === 1 ? 'مقطع صوتي واحد' : `${n} مقطع صوتي`),
+    playAll: 'تشغيل',
+    shuffleAll: 'تبديل عشوائي',
     emptyTitle: 'لا توجد ملفات صوتية بعد',
     emptySubtitle: 'استورد ملفات صوتية من زر فحص الملفات لتشغيلها ومعالجتها.',
     playInMini: 'تشغيل في المشغل المصغر',
     nowPlaying: 'قيد التشغيل',
     subTabs: {
-      all: 'الجميع',
+      all: 'الأغاني',
       folders: 'المجلدات',
       artists: 'الفنانون',
+      playlists: 'قوائم التشغيل',
       favorites: 'المفضلة',
     },
     favoriteAdd: 'إضافة للمفضلة',
     favoriteRemove: 'إزالة من المفضلة',
-    openStudio: 'فتح الاستوديو الكامل',
+    openStudio: 'استوديو الصوت',
     emptyFavorites: 'لم تُضف أي مقاطع إلى المفضلة بعد.',
+    emptyPlaylists: 'لا توجد قوائم تشغيل صوتية بعد — اضغط مطوّلاً على أي مقطع لإضافته.',
+    trackOptions: 'خيارات المقطع',
+    trimAction: 'قصّ الصوت 0.1s',
+    queueTitle: 'قائمة الانتظار',
+    emptyQueue: 'لا توجد مقاطع في قائمة الانتظار.',
+    sleepEndOfTrack: 'نهاية المقطع',
+    seekBack10: 'تراجع 10 ثوانٍ',
+    seekForward10: 'تقديم 10 ثوانٍ',
+    shuffleToggle: 'تبديل عشوائي',
+    repeatOff: 'تكرار متوقف',
+    repeatAll: 'تكرار القائمة',
+    repeatOne: 'تكرار المقطع',
+    nowPlayingModes: {
+      song: 'أغنية',
+      lyrics: 'كلمات الأغاني',
+    },
+    studioSheets: {
+      eq: 'الموازن',
+      speedLoop: 'السرعة والتكرار',
+      trimmer: 'قصّ الصوت',
+    },
     studio: {
       title: 'استوديو الصوت • MADA DSP',
       tabs: {
@@ -946,6 +998,7 @@ const EN: Translations = {
     details: 'Details',
     renameFolderTitle: 'Rename Folder',
     renameVideoTitle: 'Rename Video',
+    renameAudioTitle: 'Rename Audio Track',
     renamePlaceholder: 'Enter new name...',
     saveBtn: 'Save',
     moveTitle: 'Move to Folder',
@@ -955,10 +1008,12 @@ const EN: Translations = {
     newFolderPlaceholder: 'New folder name...',
     createAndMove: 'Create & Move',
     deleteConfirmTitle: 'Confirm Delete',
-    deleteConfirmBody: (n, isFolders) =>
+    deleteConfirmBody: (n, isFolders, isAudio) =>
       isFolders
         ? `Remove ${n} selected folder(s) and their items from your library?`
-        : `Remove ${n} selected video(s) from your library?`,
+        : isAudio
+          ? `Remove ${n} selected audio track(s) from your library?`
+          : `Remove ${n} selected video(s) from your library?`,
     confirmDeleteBtn: 'Delete',
     detailsTitle: 'Properties & Info',
     detailName: 'Name',
@@ -1105,20 +1160,44 @@ const EN: Translations = {
     title: 'Music Library & Audio DSP Studio',
     subtitle: 'Scanned tracks from 0.1s to hours — 5-band EQ, synced lyrics, A-B loop & 0.1s trimmer',
     tracksCount: (n) => (n === 1 ? '1 audio track' : `${n} audio tracks`),
+    playAll: 'Play',
+    shuffleAll: 'Shuffle',
     emptyTitle: 'No audio tracks yet',
     emptySubtitle: 'Import local audio files via Scan Media to play and master them.',
     playInMini: 'Play in Mini-Player',
     nowPlaying: 'Now Playing',
     subTabs: {
-      all: 'All',
+      all: 'Songs',
       folders: 'Folders',
       artists: 'Artists',
+      playlists: 'Playlists',
       favorites: 'Favorites',
     },
     favoriteAdd: 'Add to Favorites',
     favoriteRemove: 'Remove from Favorites',
-    openStudio: 'Open Audio Studio',
+    openStudio: 'Audio Studio',
     emptyFavorites: 'No favorite tracks yet. Tap the heart icon on any track.',
+    emptyPlaylists: 'No audio playlists yet — long-press any track to add it.',
+    trackOptions: 'Track Options',
+    trimAction: '0.1s Trim',
+    queueTitle: 'Up Next Queue',
+    emptyQueue: 'No tracks in the playback queue.',
+    sleepEndOfTrack: 'End of Track',
+    seekBack10: 'Rewind 10s',
+    seekForward10: 'Forward 10s',
+    shuffleToggle: 'Toggle Shuffle',
+    repeatOff: 'Repeat Off',
+    repeatAll: 'Repeat All',
+    repeatOne: 'Repeat One',
+    nowPlayingModes: {
+      song: 'Song',
+      lyrics: 'Lyrics',
+    },
+    studioSheets: {
+      eq: 'Equalizer',
+      speedLoop: 'Speed & Loop',
+      trimmer: '0.1s Trim',
+    },
     studio: {
       title: 'Audio Studio • MADA DSP',
       tabs: {
