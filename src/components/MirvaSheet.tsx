@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface MirvaSheetProps {
@@ -23,7 +24,7 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
 }) => {
   if (!open) return null;
 
-  return (
+  const sheetNode = (
     <div
       className={`fixed inset-0 z-[100] flex justify-center bg-black/65 backdrop-blur-sm mada-sheet-backdrop ${
         centered ? 'items-center p-4' : 'items-end md:items-center p-0 md:p-4'
@@ -34,7 +35,7 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
       aria-label={title}
     >
       <div
-        className={`relative z-[110] w-full ${maxWidthClass} mada-card shadow-2xl overflow-hidden max-h-[88vh] flex flex-col ${
+        className={`relative z-[110] w-full ${maxWidthClass} mada-card shadow-2xl overflow-hidden max-h-[85dvh] flex flex-col ${
           centered
             ? 'rounded-3xl mada-dialog-enter'
             : 'rounded-t-3xl md:rounded-3xl mada-sheet-panel'
@@ -42,12 +43,12 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {!centered && (
-          <div className="md:hidden pt-3 pb-1 flex justify-center">
+          <div className="md:hidden pt-2.5 pb-0.5 flex justify-center shrink-0">
             <div className="w-10 h-1.5 rounded-full bg-slate-400/40" />
           </div>
         )}
 
-        <div className="px-5 py-4 border-b border-[var(--mada-border)] flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-b border-[var(--mada-border)] flex items-center justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <h2 className="text-base md:text-lg font-bold text-[var(--mada-text)] truncate">
               {title}
@@ -69,8 +70,8 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
         </div>
 
         <div
-          className={`p-5 overflow-y-auto mada-scroll-container ${
-            centered ? '' : 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
+          className={`px-5 pt-4 overflow-y-auto mada-scroll-container ${
+            centered ? 'pb-5' : 'pb-[calc(1rem+env(safe-area-inset-bottom))]'
           }`}
         >
           {children}
@@ -78,4 +79,10 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(sheetNode, document.body);
+  }
+
+  return sheetNode;
 };

@@ -7,11 +7,13 @@ interface SmartRightScrollbarProps {
   contentKey?: string | number;
   /** Reset scroll position to top when this key changes */
   resetKey?: string | number;
+  /** Extra top pixel offset below the measured container/header boundary */
+  topOffset?: number;
   /** Extra classes on the scrollable viewport */
   className?: string;
   /** Extra classes on the inner content container */
   innerClassName?: string;
-  /** Bottom inset class for the visual scrollbar track (to clear fixed bottom bars) */
+  /** Fallback bottom inset class (superseded by live measured trackBottomPx) */
   trackBottomClass?: string;
   /** Test ID for the scrollbar track */
   scrollbarTestId?: string;
@@ -22,24 +24,36 @@ interface ScrollMetrics {
   visible: boolean;
   thumbHeightPct: number;
   thumbTopPct: number;
+  trackTopPx: number;
+  trackBottomPx: number;
 }
 
 const HIDDEN_METRICS: ScrollMetrics = {
   visible: false,
   thumbHeightPct: 0,
   thumbTopPct: 0,
+  trackTopPx: 6,
+  trackBottomPx: 6,
 };
+
+const BOTTOM_BAR_SELECTORS = [
+  'nav[aria-label="Primary Navigation"]',
+  '[data-testid="mini-player-bar"]',
+  '[data-testid="contextual-action-bar"]',
+  '[data-testid="floating-resume-pill"]',
+];
 
 export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
   enabled = true,
   contentKey,
   resetKey,
+  topOffset = 0,
   className = '',
   innerClassName = '',
-  trackBottomClass = 'bottom-[72px]',
   scrollbarTestId = 'smart-right-scrollbar',
   children,
 }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const contentWrapperRef = useRef<HTMLDivElement | null>(null);
   const [metrics, setMetrics] = useState<ScrollMetrics>(HIDDEN_METRICS);
@@ -50,11 +64,52 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
       return;
     }
 
+    const wrapperEl = wrapperRef.current;
     const el = scrollContainerRef.current;
-    if (!el) return;
+    if (!wrapperEl || !el) return;
 
     const { scrollHeight, clientHeight, scrollTop } = el;
     if (clientHeight <= 0 || scrollHeight <= clientHeight + 4) {
+      setMetrics((prev) => (prev.visible ? HIDDEN_METRICS : prev));
+      return;
+    }
+
+    const wrapperRect = wrapperEl.getBoundingClientRect();
+    const scrollRect = el.getBoundingClientRect();
+
+    // Measure sticky/fixed top header barrier above the list
+    let headerBottom = scrollRect.top;
+    if (typeof document !== 'undefined') {
+      const topHeader = document.querySelector('header');
+      if (topHeader) {
+        const hRect = topHeader.getBoundingClientRect();
+        if (hRect.height > 0 && hRect.bottom > headerBottom) {
+          headerBottom = hRect.bottom;
+        }
+      }
+    }
+
+    // Measure visible fixed bottom barriers (Bottom Nav, MiniPlayerBar, Selection Dock, Resume Pill)
+    let bottomBarTop = scrollRect.bottom;
+    if (typeof document !== 'undefined') {
+      for (const selector of BOTTOM_BAR_SELECTORS) {
+        const node = document.querySelector(selector);
+        if (!node) continue;
+        const bRect = node.getBoundingClientRect();
+        if (bRect.height > 0 && bRect.top > scrollRect.top && bRect.top < bottomBarTop) {
+          bottomBarTop = bRect.top;
+        }
+      }
+    }
+
+    const clampedTopViewport = Math.max(scrollRect.top, headerBottom) + 6 + topOffset;
+    const clampedBottomViewport = Math.min(scrollRect.bottom, bottomBarTop) - 6;
+
+    const trackTopPx = Math.max(6, Math.round(clampedTopViewport - wrapperRect.top));
+    const trackBottomPx = Math.max(6, Math.round(wrapperRect.bottom - clampedBottomViewport));
+
+    const availableTrackHeight = wrapperRect.height - trackTopPx - trackBottomPx;
+    if (availableTrackHeight < 24) {
       setMetrics((prev) => (prev.visible ? HIDDEN_METRICS : prev));
       return;
     }
@@ -71,7 +126,9 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
       if (
         prev.visible &&
         Math.abs(prev.thumbHeightPct - thumbHeightPct) < 0.05 &&
-        Math.abs(prev.thumbTopPct - thumbTopPct) < 0.05
+        Math.abs(prev.thumbTopPct - thumbTopPct) < 0.05 &&
+        prev.trackTopPx === trackTopPx &&
+        prev.trackBottomPx === trackBottomPx
       ) {
         return prev;
       }
@@ -79,9 +136,11 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
         visible: true,
         thumbHeightPct,
         thumbTopPct,
+        trackTopPx,
+        trackBottomPx,
       };
     });
-  }, [enabled]);
+  }, [enabled, topOffset]);
 
   useEffect(() => {
     if (resetKey === undefined) return;
@@ -97,9 +156,10 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
       return;
     }
 
+    const wrapperEl = wrapperRef.current;
     const scrollEl = scrollContainerRef.current;
     const contentEl = contentWrapperRef.current;
-    if (!scrollEl) return;
+    if (!wrapperEl || !scrollEl) return;
 
     let rafId = window.requestAnimationFrame(recompute);
 
@@ -118,6 +178,7 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(scheduleRecompute);
+      resizeObserver.observe(wrapperEl);
       resizeObserver.observe(scrollEl);
       if (contentEl) {
         resizeObserver.observe(contentEl);
@@ -143,7 +204,7 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
   }, [enabled, contentKey, recompute]);
 
   return (
-    <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+    <div ref={wrapperRef} className="relative flex-1 min-h-0 w-full overflow-hidden">
       <div
         ref={scrollContainerRef}
         className={`h-full w-full overflow-y-auto mada-scroll-container ${className}`}
@@ -158,7 +219,11 @@ export const SmartRightScrollbar: React.FC<SmartRightScrollbarProps> = ({
           dir="ltr"
           aria-hidden="true"
           data-testid={scrollbarTestId}
-          className={`pointer-events-none absolute right-1 top-2 ${trackBottomClass} w-1 z-20 rounded-full bg-transparent`}
+          className="pointer-events-none absolute right-1 w-1 z-20 rounded-full bg-transparent"
+          style={{
+            top: `${metrics.trackTopPx}px`,
+            bottom: `${metrics.trackBottomPx}px`,
+          }}
         >
           <div
             data-testid={`${scrollbarTestId}-thumb`}

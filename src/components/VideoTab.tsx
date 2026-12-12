@@ -81,6 +81,7 @@ interface VideoTabProps {
   language: AppLanguage;
   showScrollbar: boolean;
   bottomPaddingClass: string;
+  layoutKey?: string | number;
   selectedFolderPath: string | null;
   selection: VideoSelectionState;
   clipboardItems: MediaItem[];
@@ -122,6 +123,7 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
   language,
   showScrollbar,
   bottomPaddingClass,
+  layoutKey,
   selectedFolderPath,
   selection,
   clipboardItems,
@@ -710,13 +712,8 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
         className="flex-1 min-h-0 flex flex-col overflow-hidden mada-tab-enter"
         aria-label={selectedFolder.folderName}
       >
-        <SmartRightScrollbar
-          enabled={showScrollbar}
-          resetKey={selectedFolder.folderPath}
-          contentKey={`folder-${selectedFolder.folderPath}-${videos.length}`}
-          scrollbarTestId="video-folder-scrollbar"
-          innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-5`}
-        >
+        {/* Fixed Folder Header strictly above the scrollable video list & emerald scrollbar */}
+        <div className="shrink-0 w-full max-w-6xl mx-auto px-4 md:px-6 pt-3.5 pb-2.5 border-b border-[var(--mada-divider)]">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -744,6 +741,15 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
               </div>
             </div>
           </div>
+        </div>
+
+        <SmartRightScrollbar
+          enabled={showScrollbar}
+          resetKey={selectedFolder.folderPath}
+          contentKey={`folder-${selectedFolder.folderPath}-${videos.length}-${layoutKey ?? ''}`}
+          scrollbarTestId="video-folder-scrollbar"
+          innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-3.5 ${bottomPaddingClass} space-y-5`}
+        >
 
           {videos.length === 0 ? (
             <div className="mada-card rounded-2xl p-8 text-center space-y-2">
@@ -997,13 +1003,8 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
       className="flex-1 min-h-0 flex flex-col overflow-hidden mada-tab-enter"
       aria-label={t.video.foldersTitle}
     >
-      <SmartRightScrollbar
-        enabled={showScrollbar}
-        contentKey={`video-root-${folders.length}-${pinnedFolders.length}`}
-        scrollbarTestId="video-root-scrollbar"
-        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-5`}
-      >
-        {/* Compact Video Playlists Bar at Top of Video Tab */}
+      {/* Fixed Video Playlists Chip Bar strictly above the scrollable folders list & emerald scrollbar */}
+      <div className="shrink-0 w-full max-w-6xl mx-auto px-4 md:px-6 pt-3.5 pb-2.5">
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
@@ -1020,6 +1021,14 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
             )}
           </button>
         </div>
+      </div>
+
+      <SmartRightScrollbar
+        enabled={showScrollbar}
+        contentKey={`video-root-${folders.length}-${pinnedFolders.length}-${layoutKey ?? ''}`}
+        scrollbarTestId="video-root-scrollbar"
+        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-1.5 ${bottomPaddingClass} space-y-5`}
+      >
 
         {folders.length === 0 ? (
           <div

@@ -255,6 +255,7 @@ export default function App() {
     keys: [],
   });
   const [musicFileModal, setMusicFileModal] = useState<MusicFileModalKind>(null);
+  const [musicMenuTrackId, setMusicMenuTrackId] = useState<string | null>(null);
   const [expandedMusicGroupId, setExpandedMusicGroupId] = useState<string | null>(null);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [clipboardItems, setClipboardItems] = useState<MediaItem[]>([]);
@@ -686,6 +687,7 @@ export default function App() {
           setVideoFileModal(null);
           setMusicSelection({ mode: null, keys: [] });
           setMusicFileModal(null);
+          setMusicMenuTrackId(null);
           setExpandedMusicGroupId(null);
           setSelectedPlaylistId(null);
           setSettingsSheet(null);
@@ -770,6 +772,11 @@ export default function App() {
         id: 'music-file-modal',
         active: activeTab === 'music' && musicFileModal !== null,
         onBack: () => setMusicFileModal(null),
+      },
+      {
+        id: 'music-track-options-sheet',
+        active: activeTab === 'music' && musicMenuTrackId !== null,
+        onBack: () => setMusicMenuTrackId(null),
       },
       {
         id: 'playlist-detail-view',
@@ -2284,6 +2291,7 @@ export default function App() {
     isInSettingsSubPage ||
     videoFileModal !== null ||
     musicFileModal !== null ||
+    musicMenuTrackId !== null ||
     settingsSheet !== null ||
     pendingAllFilesDelete !== null ||
     sortModalOpen ||
@@ -2295,7 +2303,9 @@ export default function App() {
     activeTab === 'music' &&
     Boolean(miniPlayer) &&
     !musicStudioOpen &&
-    !isAnySelectionMode;
+    !isAnySelectionMode &&
+    musicMenuTrackId === null &&
+    musicFileModal === null;
 
   const showResumePill =
     activeTab === 'video' &&
@@ -2554,6 +2564,7 @@ export default function App() {
             language={language}
             showScrollbar={!showSplash}
             bottomPaddingClass={mainBottomPadding}
+            layoutKey={`${showResumePill}-${hideBottomNav}`}
             selectedFolderPath={selectedFolderPath}
             selection={videoSelection}
             clipboardItems={clipboardItems}
@@ -2602,9 +2613,12 @@ export default function App() {
               language={language}
               showScrollbar={!showSplash}
               bottomPaddingClass={mainBottomPadding}
+              layoutKey={`${showMiniPlayerBar}-${hideBottomNav}`}
               expandedGroupId={expandedMusicGroupId}
               selection={musicSelection}
               activeFileModal={musicFileModal}
+              menuTrackId={musicMenuTrackId}
+              onSelectMenuTrackId={setMusicMenuTrackId}
               onSelectExpandedGroupId={setExpandedMusicGroupId}
               onChangeSelection={setMusicSelection}
               onSetActiveFileModal={setMusicFileModal}
@@ -2742,6 +2756,7 @@ export default function App() {
                   setVideoFileModal(null);
                   setMusicSelection({ mode: null, keys: [] });
                   setMusicFileModal(null);
+                  setMusicMenuTrackId(null);
                   setSelectedPlaylistId(null);
                   setSettingsSheet(null);
                   setSettingsSubPage(null);

@@ -79,9 +79,12 @@ interface MusicTabProps {
   language: AppLanguage;
   showScrollbar: boolean;
   bottomPaddingClass: string;
+  layoutKey?: string | number;
   expandedGroupId: string | null;
   selection: MusicSelectionState;
   activeFileModal: MusicFileModalKind;
+  menuTrackId?: string | null;
+  onSelectMenuTrackId?: (trackId: string | null) => void;
   onSelectExpandedGroupId: (groupId: string | null) => void;
   onChangeSelection: (next: MusicSelectionState) => void;
   onSetActiveFileModal: (modal: MusicFileModalKind) => void;
@@ -110,9 +113,12 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
   language,
   showScrollbar,
   bottomPaddingClass,
+  layoutKey,
   expandedGroupId,
   selection,
   activeFileModal,
+  menuTrackId,
+  onSelectMenuTrackId,
   onSelectExpandedGroupId,
   onChangeSelection,
   onSetActiveFileModal,
@@ -131,9 +137,18 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
 }) => {
   const t = getTranslations(language);
   const [subTab, setSubTab] = useState<MusicSubTab>('all');
-  const [menuTrack, setMenuTrack] = useState<MediaItem | null>(null);
+  const [localMenuTrack, setLocalMenuTrack] = useState<MediaItem | null>(null);
   const [creatingPlaylistName, setCreatingPlaylistName] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const isMenuControlled = menuTrackId !== undefined && typeof onSelectMenuTrackId === 'function';
+  const setMenuTrack = (track: MediaItem | null) => {
+    if (isMenuControlled) {
+      onSelectMenuTrackId(track ? track.id : null);
+    } else {
+      setLocalMenuTrack(track);
+    }
+  };
 
   const longPressTimerRef = useRef<number | null>(null);
   const releaseSuppressTimerRef = useRef<number | null>(null);
@@ -154,6 +169,13 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
     () => filterAudioTracks(tracks, 'all', favoriteIds),
     [tracks, favoriteIds]
   );
+
+  const menuTrack = useMemo(() => {
+    if (isMenuControlled) {
+      return menuTrackId ? allAudio.find((tr) => tr.id === menuTrackId) || null : null;
+    }
+    return localMenuTrack;
+  }, [allAudio, isMenuControlled, localMenuTrack, menuTrackId]);
 
   const filtered = useMemo(
     () => filterAudioTracks(tracks, subTab, favoriteIds),
@@ -500,83 +522,88 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
 
   return (
     <section className="flex-1 min-h-0 flex flex-col overflow-hidden" aria-label={t.tabs.music}>
-      <SmartRightScrollbar
-        enabled={showScrollbar}
-        contentKey={`music-${subTab}-${expandedGroupId || 'none'}-${allAudio.length}-${audioPlaylists.length}`}
-        scrollbarTestId="music-tab-scrollbar"
-        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${bottomPaddingClass} space-y-1`}
-      >
+      {/* Fixed Sub-Tabs & Utility Header strictly above the scrollable track list and emerald scrollbar */}
+      <div className="shrink-0 w-full max-w-6xl mx-auto px-4 md:px-6 pt-2">
         {/* Clean Horizontal Sub-Tabs with Active Emerald Underline */}
-      <div
-        role="tablist"
-        aria-label={t.music.title}
-        className="flex items-center gap-1 sm:gap-2 overflow-x-auto border-b border-[var(--mada-divider)] -mx-4 px-4 md:mx-0 md:px-0"
-      >
-        {subTabs.map((tab) => {
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`music-subtab-${tab.id}`}
-              onClick={() => {
-                setSubTab(tab.id);
-                onSelectExpandedGroupId(null);
-              }}
-              className={`min-h-[44px] px-3 text-xs sm:text-sm whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                active
-                  ? 'border-[#10B981] text-[#10B981] font-bold'
-                  : 'border-transparent text-[var(--mada-muted)] font-medium hover:text-[var(--mada-text)]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+        <div
+          role="tablist"
+          aria-label={t.music.title}
+          className="flex items-center gap-1 sm:gap-2 overflow-x-auto border-b border-[var(--mada-divider)] -mx-4 px-4 md:mx-0 md:px-0"
+        >
+          {subTabs.map((tab) => {
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`music-subtab-${tab.id}`}
+                onClick={() => {
+                  setSubTab(tab.id);
+                  onSelectExpandedGroupId(null);
+                }}
+                className={`min-h-[44px] px-3 text-xs sm:text-sm whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                  active
+                    ? 'border-[#10B981] text-[#10B981] font-bold'
+                    : 'border-transparent text-[var(--mada-muted)] font-medium hover:text-[var(--mada-text)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Compact Utility Row: Track Count on Start, Play + Shuffle Pills on End (Sort & Scan live cleanly in top header) */}
+        {allAudio.length > 0 && (
+          <div
+            data-testid="music-utility-row"
+            className="px-1 sm:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mada-divider)]"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                data-testid="music-track-count"
+                className="text-xs font-medium text-[var(--mada-muted)] tabular-nums truncate"
+              >
+                {t.music.tracksCount(utilityTracks.length)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="btn-music-play-all"
+                disabled={utilityTracks.length === 0}
+                onClick={() => onPlayAll(utilityTracks, false)}
+                className="min-h-[38px] px-3.5 rounded-full bg-[#059669] hover:bg-[#10B981] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                <span>{t.music.playAll}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-music-shuffle-all"
+                disabled={utilityTracks.length === 0}
+                onClick={() => onPlayAll(utilityTracks, true)}
+                className="min-h-[38px] px-3.5 rounded-full mada-elevated hover:border-emerald-500/40 disabled:opacity-40 text-[var(--mada-text)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Shuffle className="w-3.5 h-3.5 text-[#10B981]" />
+                <span>{t.music.shuffleAll}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Compact Utility Row: Track Count on Start, Play + Shuffle Pills on End (Sort & Scan live cleanly in top header) */}
-      {allAudio.length > 0 && (
-        <div
-          data-testid="music-utility-row"
-          className="px-1 sm:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mada-divider)]"
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              data-testid="music-track-count"
-              className="text-xs font-medium text-[var(--mada-muted)] tabular-nums truncate"
-            >
-              {t.music.tracksCount(utilityTracks.length)}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="btn-music-play-all"
-              disabled={utilityTracks.length === 0}
-              onClick={() => onPlayAll(utilityTracks, false)}
-              className="min-h-[38px] px-3.5 rounded-full bg-[#059669] hover:bg-[#10B981] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Play className="w-3.5 h-3.5 fill-white" />
-              <span>{t.music.playAll}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="btn-music-shuffle-all"
-              disabled={utilityTracks.length === 0}
-              onClick={() => onPlayAll(utilityTracks, true)}
-              className="min-h-[38px] px-3.5 rounded-full mada-elevated hover:border-emerald-500/40 disabled:opacity-40 text-[var(--mada-text)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Shuffle className="w-3.5 h-3.5 text-[#10B981]" />
-              <span>{t.music.shuffleAll}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <SmartRightScrollbar
+        enabled={showScrollbar}
+        resetKey={subTab}
+        contentKey={`music-${subTab}-${expandedGroupId || 'none'}-${allAudio.length}-${audioPlaylists.length}-${layoutKey ?? ''}`}
+        scrollbarTestId="music-tab-scrollbar"
+        innerClassName={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-1 ${bottomPaddingClass} space-y-1`}
+      >
 
       {/* Library Content */}
       {allAudio.length === 0 ? (
@@ -881,7 +908,7 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         maxWidthClass="md:max-w-md"
       >
         {menuTrack && (
-          <div data-testid="track-options-sheet" className="space-y-1.5">
+          <div data-testid="track-options-sheet" className="flex flex-col gap-2">
             <button
               type="button"
               onClick={() => {
@@ -889,9 +916,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 setMenuTrack(null);
                 onPlayTrack(tr, false, utilityTracks);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
-              <Play className="w-4 h-4 text-[#10B981]" />
+              <Play className="w-4 h-4 text-[#10B981] shrink-0" />
               <span>{t.music.playInMini}</span>
             </button>
 
@@ -902,10 +929,10 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 setMenuTrack(null);
                 onToggleFavorite(tr.id);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
               <Heart
-                className={`w-4 h-4 ${
+                className={`w-4 h-4 shrink-0 ${
                   favoriteIds.has(menuTrack.id) ? 'fill-rose-500 text-rose-500' : 'text-[#10B981]'
                 }`}
               />
@@ -924,9 +951,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 onChangeSelection({ mode: 'audio', keys: [tr.id] });
                 onSetActiveFileModal('playlist_add');
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
-              <ListPlus className="w-4 h-4 text-[#10B981]" />
+              <ListPlus className="w-4 h-4 text-[#10B981] shrink-0" />
               <span>{t.playlists.addToPlaylist}</span>
             </button>
 
@@ -937,9 +964,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 setMenuTrack(null);
                 onOpenTrimmerForTrack(tr);
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
-              <Scissors className="w-4 h-4 text-[#10B981]" />
+              <Scissors className="w-4 h-4 text-[#10B981] shrink-0" />
               <span>{t.music.trimAction}</span>
             </button>
 
@@ -951,9 +978,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 onChangeSelection({ mode: 'audio', keys: [tr.id] });
                 onSetActiveFileModal('rename');
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
-              <Edit3 className="w-4 h-4 text-[#10B981]" />
+              <Edit3 className="w-4 h-4 text-[#10B981] shrink-0" />
               <span>{t.fileManager.rename}</span>
             </button>
 
@@ -965,9 +992,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 onChangeSelection({ mode: 'audio', keys: [tr.id] });
                 onSetActiveFileModal('details');
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl mada-elevated hover:border-emerald-500/40 flex items-center gap-3 text-sm font-semibold text-[var(--mada-text)]"
             >
-              <Info className="w-4 h-4 text-[#10B981]" />
+              <Info className="w-4 h-4 text-[#10B981] shrink-0" />
               <span>{t.fileManager.details}</span>
             </button>
 
@@ -979,9 +1006,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 onChangeSelection({ mode: 'audio', keys: [tr.id] });
                 onSetActiveFileModal('delete');
               }}
-              className="w-full min-h-[46px] px-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 flex items-center gap-3 text-sm font-semibold text-rose-400"
+              className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 flex items-center gap-3 text-sm font-semibold text-rose-400"
             >
-              <Trash2 className="w-4 h-4 text-rose-400" />
+              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
               <span>{t.fileManager.deleteAction}</span>
             </button>
           </div>
