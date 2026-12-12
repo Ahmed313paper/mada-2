@@ -62,19 +62,16 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
   return (
     <div
       data-testid="smart-download-modal"
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/70 backdrop-blur-sm p-0 md:p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 mada-sheet-backdrop"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={t.settings.downloadCenter.title}
     >
       <div
-        className="w-full md:max-w-lg mada-card rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="relative z-[110] w-full md:max-w-lg mada-card rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col mada-dialog-enter"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="md:hidden pt-3 pb-1 flex justify-center">
-          <div className="w-10 h-1.5 rounded-full bg-slate-400/40" />
-        </div>
 
         {/* Modal Header with Immutable App Icon */}
         <div className="px-5 py-4 border-b border-[var(--mada-border)] flex items-center justify-between gap-3">

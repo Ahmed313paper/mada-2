@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 
+export const DOUBLE_BACK_EXIT_WINDOW_MS = 2000;
+
 export interface BackGuardLayer {
   id: string;
   active: boolean;
@@ -17,11 +19,20 @@ export interface CapacitorAppPluginLike {
 
 export interface UseBackGuardOptions {
   getCapacitorApp?: () => Promise<CapacitorAppPluginLike | null>;
+  /** Called on first back press/gesture at the root Video screen to show the exit toast */
+  onRootBackPrompt?: () => void;
+  /** Window in ms for the second back gesture to trigger exitApp() (default 2000ms) */
+  exitWindowMs?: number;
 }
 
 export interface HistorySyncPlan {
   action: 'push' | 'pop' | 'none';
   count: number;
+}
+
+export interface RootBackExitDecision {
+  shouldExit: boolean;
+  nextLastRootBackAt: number;
 }
 
 /**
@@ -34,6 +45,28 @@ export function resolveTopBackLayer(layers: BackGuardLayer[]): BackGuardLayer | 
     }
   }
   return null;
+}
+
+/**
+ * Pure helper computing double-back exit confirmation at the root Video screen.
+ * First back press arms a 2000ms timer and returns shouldExit=false;
+ * second back press within 2000ms returns shouldExit=true.
+ */
+export function resolveRootBackExit(
+  lastRootBackAt: number,
+  now: number,
+  windowMs: number = DOUBLE_BACK_EXIT_WINDOW_MS
+): RootBackExitDecision {
+  if (lastRootBackAt > 0 && now >= lastRootBackAt && now - lastRootBackAt <= windowMs) {
+    return {
+      shouldExit: true,
+      nextLastRootBackAt: 0,
+    };
+  }
+  return {
+    shouldExit: false,
+    nextLastRootBackAt: now,
+  };
 }
 
 /**
@@ -58,9 +91,10 @@ export function computeHistorySyncPlan(
 }
 
 /**
- * Coordinates hardware/gesture Back navigation so open drawers, full-screen players,
- * modals, selection mode, nested folder/playlist views, and secondary tabs step back
- * deterministically without flicker loops before exiting the app.
+ * Coordinates hardware/gesture Back navigation so open overlays/modals/players,
+ * multi-select mode, Settings sub-pages, nested folder/playlist views, and
+ * secondary root tabs step back deterministically before offering a clean
+ * 2-second double-back exit to the Android home screen.
  */
 export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOptions) {
   const layersRef = useRef(layers);
@@ -69,6 +103,12 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
   const getCapacitorAppRef = useRef(options?.getCapacitorApp);
   getCapacitorAppRef.current = options?.getCapacitorApp;
 
+  const onRootBackPromptRef = useRef(options?.onRootBackPrompt);
+  onRootBackPromptRef.current = options?.onRootBackPrompt;
+
+  const exitWindowMsRef = useRef(options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS);
+  exitWindowMsRef.current = options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS;
+
   const activeIds = layers.filter((l) => l.active).map((l) => l.id);
   const activeCount = activeIds.length;
   const activeKey = activeIds.join('|');
@@ -76,10 +116,24 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
   const pushedDepthRef = useRef(0);
   const targetDepthRef = useRef(activeCount);
   const pendingPopsRef = useRef(0);
+  const lastRootBackAtRef = useRef(0);
 
   targetDepthRef.current = activeCount;
 
+  const isNative = (() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  })();
+
   const syncHistoryToTarget = () => {
+    // On native Android/iOS Capacitor, @capacitor/app's backButton listener owns
+    // the full back stack; pushing dummy browser history entries interferes with
+    // WebView canGoBack() and can swallow root exit gestures.
+    if (isNative) return;
+
     const plan = computeHistorySyncPlan(
       targetDepthRef.current,
       pushedDepthRef.current,
@@ -112,6 +166,9 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
 
   useEffect(() => {
     targetDepthRef.current = activeCount;
+    if (activeCount > 0) {
+      lastRootBackAtRef.current = 0;
+    }
     syncHistoryToTarget();
   }, [activeKey, activeCount]);
 
@@ -121,6 +178,7 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
     const closeTopLayer = () => {
       const top = resolveTopBackLayer(layersRef.current);
       if (top) {
+        lastRootBackAtRef.current = 0;
         top.onBack();
         return true;
       }
@@ -128,6 +186,8 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
     };
 
     const handlePopState = () => {
+      if (isNative) return;
+
       if (pendingPopsRef.current > 0) {
         pendingPopsRef.current -= 1;
         if (pendingPopsRef.current === 0) {
@@ -154,7 +214,7 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeyDown);
 
-    // Capacitor Android hardware backButton hook via @capacitor/app (safe dynamic load)
+    // Capacitor Android hardware/gesture backButton hook via @capacitor/app
     let capHandle: { remove?: () => Promise<void> } | null = null;
 
     const attachNativeBackListener = async () => {
@@ -166,7 +226,7 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
         } catch {
           capApp = null;
         }
-      } else if (Capacitor.isNativePlatform()) {
+      } else if (isNative) {
         try {
           const mod = await import('@capacitor/app');
           capApp = mod.App as unknown as CapacitorAppPluginLike;
@@ -193,8 +253,21 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
       try {
         const handle = await capApp.addListener('backButton', () => {
           const handled = closeTopLayer();
-          if (!handled && capApp?.exitApp) {
-            void capApp.exitApp();
+          if (handled) return;
+
+          const decision = resolveRootBackExit(
+            lastRootBackAtRef.current,
+            Date.now(),
+            exitWindowMsRef.current
+          );
+          lastRootBackAtRef.current = decision.nextLastRootBackAt;
+
+          if (decision.shouldExit) {
+            if (typeof capApp?.exitApp === 'function') {
+              void capApp.exitApp();
+            }
+          } else {
+            onRootBackPromptRef.current?.();
           }
         });
         if (disposed) {
@@ -217,5 +290,5 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
         capHandle.remove().catch(() => undefined);
       }
     };
-  }, []);
+  }, [isNative]);
 }

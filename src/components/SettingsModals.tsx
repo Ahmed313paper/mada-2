@@ -60,7 +60,8 @@ export const QrShareModal: React.FC<QrShareModalProps> = ({ open, onClose, langu
       onClose={onClose}
       title={t.settings.qrModal.title}
       subtitle={t.settings.qrModal.subtitle}
-      maxWidthClass="md:max-w-sm"
+      maxWidthClass="max-w-sm"
+      centered
     >
       <div data-testid="qr-share-modal" className="space-y-4 text-center">
         <div className="inline-flex p-3 rounded-2xl bg-white border border-slate-200 shadow-sm mx-auto">
@@ -210,7 +211,8 @@ export const AboutMadaModal: React.FC<AboutMadaModalProps> = ({ open, onClose, l
       onClose={onClose}
       title={t.settings.aboutModal.title}
       subtitle={t.settings.aboutModal.subtitle}
-      maxWidthClass="md:max-w-md"
+      maxWidthClass="max-w-md"
+      centered
     >
       <div data-testid="about-mada-modal" className="space-y-4">
         <div className="mada-elevated rounded-2xl p-4 flex items-center justify-between gap-3">

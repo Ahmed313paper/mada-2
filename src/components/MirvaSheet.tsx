@@ -8,6 +8,8 @@ interface MirvaSheetProps {
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
+  /** When true, renders as a centered modal card on all screen sizes */
+  centered?: boolean;
 }
 
 export const MirvaSheet: React.FC<MirvaSheetProps> = ({
@@ -17,24 +19,33 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
   subtitle,
   children,
   maxWidthClass = 'md:max-w-lg',
+  centered = false,
 }) => {
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm p-0 md:p-4 mada-sheet-backdrop"
+      className={`fixed inset-0 z-[100] flex justify-center bg-black/65 backdrop-blur-sm mada-sheet-backdrop ${
+        centered ? 'items-center p-4' : 'items-end md:items-center p-0 md:p-4'
+      }`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
       <div
-        className={`w-full ${maxWidthClass} mada-card rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col mada-sheet-panel`}
+        className={`relative z-[110] w-full ${maxWidthClass} mada-card shadow-2xl overflow-hidden max-h-[88vh] flex flex-col ${
+          centered
+            ? 'rounded-3xl mada-dialog-enter'
+            : 'rounded-t-3xl md:rounded-3xl mada-sheet-panel'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="md:hidden pt-3 pb-1 flex justify-center">
-          <div className="w-10 h-1.5 rounded-full bg-slate-400/40" />
-        </div>
+        {!centered && (
+          <div className="md:hidden pt-3 pb-1 flex justify-center">
+            <div className="w-10 h-1.5 rounded-full bg-slate-400/40" />
+          </div>
+        )}
 
         <div className="px-5 py-4 border-b border-[var(--mada-border)] flex items-center justify-between gap-4">
           <div className="min-w-0">
@@ -57,7 +68,13 @@ export const MirvaSheet: React.FC<MirvaSheetProps> = ({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto">{children}</div>
+        <div
+          className={`p-5 overflow-y-auto mada-scroll-container ${
+            centered ? '' : 'pb-[calc(1.25rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

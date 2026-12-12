@@ -237,7 +237,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
       open={open}
       onClose={onClose}
       title={t.fileManager.deleteConfirmTitle}
-      maxWidthClass="md:max-w-sm"
+      maxWidthClass="max-w-sm"
+      centered
     >
       <div data-testid="delete-confirm-modal" className="space-y-5">
         <div className="flex items-start gap-3">
@@ -265,9 +266,13 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               onConfirmDelete();
               onClose();
             }}
-            className="flex-1 min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold transition-colors"
+            className="flex-1 min-h-[46px] rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-[0.98] text-white text-sm font-bold transition-all"
           >
-            {t.fileManager.confirmDeleteBtn}
+            {isAudio
+              ? t.fileManager.confirmDeleteBtn
+              : language === 'ar'
+                ? 'نقل إلى السلة'
+                : 'Move to Bin'}
           </button>
         </div>
       </div>

@@ -435,11 +435,11 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
         </div>
       )}
 
-      {/* Contextual File/Folder Action Bar when Selection Mode is active */}
+      {/* Contextual File/Folder Action Bar flush at bottom when Selection Mode is active */}
       {isSelectionActive && (
         <div
           data-testid="contextual-action-bar"
-          className="fixed bottom-[72px] inset-x-0 z-30 px-3 pointer-events-none"
+          className="fixed bottom-0 inset-x-0 z-[70] px-3 pt-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pointer-events-none mada-miniplayer-enter"
         >
           <div className="pointer-events-auto max-w-3xl mx-auto mada-card border border-emerald-500/40 rounded-2xl p-2 shadow-2xl shadow-black/50 backdrop-blur-md">
             <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-center gap-1.5">

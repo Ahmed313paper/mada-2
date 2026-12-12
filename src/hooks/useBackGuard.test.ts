@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeHistorySyncPlan, resolveTopBackLayer } from './useBackGuard';
+import {
+  DOUBLE_BACK_EXIT_WINDOW_MS,
+  computeHistorySyncPlan,
+  resolveRootBackExit,
+  resolveTopBackLayer,
+} from './useBackGuard';
 
 test('resolveTopBackLayer returns highest-priority active layer before exiting', () => {
   const closed: string[] = [];
@@ -19,18 +24,54 @@ test('resolveTopBackLayer returns highest-priority active layer before exiting',
   assert.deepEqual(closed, ['video-player-popover']);
 });
 
-test('resolveTopBackLayer steps through exact hierarchy down to non-video-tab before null', () => {
+test('resolveTopBackLayer steps cleanly through Settings modal -> Settings sub-page -> Settings root -> Video root -> null', () => {
+  const steps: string[] = [];
   const layers = [
-    { id: 'non-video-tab', active: true, onBack: () => {} },
-    { id: 'folder-view', active: false, onBack: () => {} },
-    { id: 'settings-sheet', active: true, onBack: () => {} },
+    { id: 'non-video-tab', active: true, onBack: () => steps.push('non-video-tab') },
+    { id: 'settings-subpage', active: true, onBack: () => steps.push('settings-subpage') },
+    { id: 'settings-sheet', active: true, onBack: () => steps.push('settings-sheet') },
   ];
 
-  assert.equal(resolveTopBackLayer(layers)?.id, 'settings-sheet');
+  // 1. Active overlay inside Settings sub-page closes first
+  const first = resolveTopBackLayer(layers);
+  assert.equal(first?.id, 'settings-sheet');
+  first?.onBack();
   layers[2].active = false;
-  assert.equal(resolveTopBackLayer(layers)?.id, 'non-video-tab');
+
+  // 2. Settings sub-page returns to Settings root
+  const second = resolveTopBackLayer(layers);
+  assert.equal(second?.id, 'settings-subpage');
+  second?.onBack();
+  layers[1].active = false;
+
+  // 3. Settings root switches back to primary Video root tab
+  const third = resolveTopBackLayer(layers);
+  assert.equal(third?.id, 'non-video-tab');
+  third?.onBack();
   layers[0].active = false;
+
+  // 4. Root Video tab returns null -> triggers double-back exit flow
   assert.equal(resolveTopBackLayer(layers), null);
+  assert.deepEqual(steps, ['settings-sheet', 'settings-subpage', 'non-video-tab']);
+});
+
+test('resolveRootBackExit arms 2000ms timer on first back and exits on second back within window', () => {
+  assert.equal(DOUBLE_BACK_EXIT_WINDOW_MS, 2000);
+
+  // First back gesture at root Video tab -> show exit prompt toast, do not exit yet
+  const first = resolveRootBackExit(0, 10_000);
+  assert.equal(first.shouldExit, false);
+  assert.equal(first.nextLastRootBackAt, 10_000);
+
+  // Second back gesture 1200ms later (<= 2000ms) -> cleanly exit app
+  const second = resolveRootBackExit(first.nextLastRootBackAt, 11_200);
+  assert.equal(second.shouldExit, true);
+  assert.equal(second.nextLastRootBackAt, 0);
+
+  // Second back gesture after 2000ms window expired -> re-arms toast instead of exiting
+  const expired = resolveRootBackExit(first.nextLastRootBackAt, 12_500);
+  assert.equal(expired.shouldExit, false);
+  assert.equal(expired.nextLastRootBackAt, 12_500);
 });
 
 test('computeHistorySyncPlan maintains 1:1 depth without re-pushing during popstate or pending pops', () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
+  ArrowLeft,
   CheckCheck,
   Download,
   Film,
@@ -109,7 +110,11 @@ import {
   MusicSelectionState,
   MusicTab,
 } from './components/MusicTab';
-import { SettingsSheetKind, SettingsTab } from './components/SettingsTab';
+import {
+  SettingsSheetKind,
+  SettingsSubPage,
+  SettingsTab,
+} from './components/SettingsTab';
 import { SmartDownloadModal } from './components/SmartDownloadModal';
 import {
   ActivePlaylistQueue,
@@ -272,7 +277,10 @@ export default function App() {
   const [streamModalOpen, setStreamModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [headerDownloadOpen, setHeaderDownloadOpen] = useState(false);
+  const [settingsSubPage, setSettingsSubPage] = useState<SettingsSubPage>(null);
   const [settingsSheet, setSettingsSheet] = useState<SettingsSheetKind>(null);
+  const [exitToastVisible, setExitToastVisible] = useState(false);
+  const exitToastTimerRef = useRef<number | null>(null);
 
   // Shared Audio + Web Audio DSP Engine for MiniPlayer & Music Studio
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -303,6 +311,16 @@ export default function App() {
     }, 3400);
   }, []);
 
+  const triggerExitToast = useCallback(() => {
+    setExitToastVisible(true);
+    if (exitToastTimerRef.current !== null) {
+      window.clearTimeout(exitToastTimerRef.current);
+    }
+    exitToastTimerRef.current = window.setTimeout(() => {
+      setExitToastVisible(false);
+    }, 2000);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (headsetToastTimerRef.current !== null) {
@@ -310,6 +328,9 @@ export default function App() {
       }
       if (importToastTimerRef.current !== null) {
         window.clearTimeout(importToastTimerRef.current);
+      }
+      if (exitToastTimerRef.current !== null) {
+        window.clearTimeout(exitToastTimerRef.current);
       }
     };
   }, []);
@@ -418,10 +439,10 @@ export default function App() {
   }, [purgeExpiredTrash]);
 
   useEffect(() => {
-    if (activeTab === 'settings' || settingsSheet === 'recycle_bin') {
+    if (activeTab === 'settings' || settingsSubPage === 'recycle_bin') {
       void purgeExpiredTrash();
     }
-  }, [activeTab, settingsSheet, purgeExpiredTrash]);
+  }, [activeTab, settingsSubPage, purgeExpiredTrash]);
 
   // Sync shared <audio> element with miniPlayer state
   useEffect(() => {
@@ -545,6 +566,13 @@ export default function App() {
   }, []);
 
   // Deterministic hierarchical Back guard layers (lowest priority -> highest priority)
+  // Priority order on Back:
+  // 1. Active Overlays / Modals / Players (highest)
+  // 2. Multi-Select Mode
+  // 3. Settings Sub-Pages (returns to Settings root & restores Bottom Nav)
+  // 4. Opened Folder / Playlist / Artist
+  // 5. Non-Primary Root Tabs (music / settings -> video)
+  // 6. Root Video Tab Exit (first swipe -> 2s toast, second swipe -> App.exitApp())
   useBackGuard(
     [
       {
@@ -558,6 +586,7 @@ export default function App() {
           setExpandedMusicGroupId(null);
           setSelectedPlaylistId(null);
           setSettingsSheet(null);
+          setSettingsSubPage(null);
           setActiveTab('video');
         },
       },
@@ -575,6 +604,14 @@ export default function App() {
         onBack: () => {
           setMusicSelection({ mode: null, keys: [] });
           setExpandedMusicGroupId(null);
+        },
+      },
+      {
+        id: 'settings-subpage',
+        active: activeTab === 'settings' && settingsSubPage !== null,
+        onBack: () => {
+          setSettingsSheet(null);
+          setSettingsSubPage(null);
         },
       },
       {
@@ -670,7 +707,11 @@ export default function App() {
         onBack: () => setVideoDrawerSubModal('none'),
       },
     ],
-    { getCapacitorApp }
+    {
+      getCapacitorApp,
+      onRootBackPrompt: triggerExitToast,
+      exitWindowMs: 2000,
+    }
   );
 
   const nonTrashedMediaItems = useMemo(
@@ -1787,6 +1828,36 @@ export default function App() {
     setTheme((prev) => (prev === 'light' ? 'oled' : 'light'));
   };
 
+  const isInSettingsSubPage = activeTab === 'settings' && settingsSubPage !== null;
+
+  const activeSettingsSubPageTitle = useMemo(() => {
+    switch (settingsSubPage) {
+      case 'playback':
+        return t.settings.categories.playback;
+      case 'recycle_bin':
+        return t.settings.categories.recycleBin;
+      case 'appearance':
+        return t.settings.categories.appearance;
+      case 'data':
+        return t.settings.categories.data;
+      case 'about':
+        return t.settings.categories.about;
+      default:
+        return '';
+    }
+  }, [settingsSubPage, t.settings.categories]);
+
+  const hideBottomNav =
+    isAnySelectionMode ||
+    isInSettingsSubPage ||
+    videoFileModal !== null ||
+    musicFileModal !== null ||
+    settingsSheet !== null ||
+    sortModalOpen ||
+    streamModalOpen ||
+    importModalOpen ||
+    headerDownloadOpen;
+
   const showMiniPlayerBar =
     activeTab === 'music' &&
     Boolean(miniPlayer) &&
@@ -1801,13 +1872,15 @@ export default function App() {
     Boolean(resumeState) &&
     (!miniPlayer || miniPlayer.item.id !== resumeState?.mediaId);
 
-  const mainBottomPadding = isAnySelectionMode
-    ? 'pb-60'
-    : showMiniPlayerBar
+  const mainBottomPadding = isInSettingsSubPage
+    ? 'pb-10'
+    : isAnySelectionMode
       ? 'pb-44'
-      : showResumePill
-        ? 'pb-36'
-        : 'pb-28';
+      : showMiniPlayerBar
+        ? 'pb-44'
+        : showResumePill
+          ? 'pb-36'
+          : 'pb-28';
 
   const activeSelectionCount = isVideoSelectionMode
     ? videoSelection.keys.length
@@ -1900,7 +1973,35 @@ export default function App() {
         onDismiss={() => setShowSplash(false)}
       />
 
-      {/* Sticky Top Header (transforms into Contextual Selection Bar when selecting) */}
+      {/* Sticky Top Header (transforms into Settings Sub-Page Header or Contextual Selection Bar) */}
+      {isInSettingsSubPage ? (
+        <header
+          data-testid="settings-subpage-header"
+          dir="ltr"
+          className="shrink-0 z-30 mada-header pt-[env(safe-area-inset-top)]"
+        >
+          <div className="h-[58px] px-3 md:px-6 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              data-testid="btn-settings-subpage-back"
+              onClick={() => {
+                setSettingsSheet(null);
+                setSettingsSubPage(null);
+              }}
+              aria-label={t.settings.backToSettings}
+              className="min-w-[44px] min-h-[44px] rounded-xl mada-elevated hover:border-emerald-500/45 flex items-center justify-center text-[var(--mada-text)] transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <h1
+              dir={language === 'ar' ? 'rtl' : 'ltr'}
+              className="text-base md:text-lg font-bold tracking-tight text-[var(--mada-text)] truncate text-right"
+            >
+              {activeSettingsSubPageTitle}
+            </h1>
+          </div>
+        </header>
+      ) : (
       <header className="shrink-0 z-30 mada-header h-[58px] px-3 md:px-6 flex items-center justify-between gap-2">
         {isAnySelectionMode ? (
           <div
@@ -2007,6 +2108,7 @@ export default function App() {
           </>
         )}
       </header>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -2093,7 +2195,7 @@ export default function App() {
 
         {activeTab === 'settings' && (
           <div
-            key="tab-settings"
+            key={`tab-settings-${settingsSubPage || 'root'}`}
             className="flex-1 min-h-0 w-full overflow-y-auto mada-scroll-container mada-tab-enter"
           >
             <div className={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${mainBottomPadding}`}>
@@ -2104,12 +2206,16 @@ export default function App() {
                 hiddenFolderPaths={hiddenFolderPaths}
                 mediaItems={nonTrashedMediaItems}
                 trashItems={trashItems}
+                activeSubPage={settingsSubPage}
                 activeSheet={settingsSheet}
-                onSetActiveSheet={setSettingsSheet}
-                onOpenRecycleBin={() => {
-                  void purgeExpiredTrash();
-                  setSettingsSheet('recycle_bin');
+                onSelectSubPage={(page) => {
+                  if (page === 'recycle_bin') {
+                    void purgeExpiredTrash();
+                  }
+                  setSettingsSheet(null);
+                  setSettingsSubPage(page);
                 }}
+                onSetActiveSheet={setSettingsSheet}
                 onRestoreTrashItem={handleRestoreTrashItem}
                 onPermanentlyDeleteTrashItem={handlePermanentlyDeleteTrashItem}
                 onEmptyTrash={handleEmptyTrash}
@@ -2171,7 +2277,8 @@ export default function App() {
         />
       )}
 
-      {/* 3-Tab Bottom Navigation Bar */}
+      {/* 3-Tab Bottom Navigation Bar (auto-hidden during Selection Mode, Settings sub-pages, and open modals) */}
+      {!hideBottomNav && (
       <nav
         aria-label="Primary Navigation"
         className="fixed bottom-0 inset-x-0 z-40 mada-nav h-[64px]"
@@ -2198,6 +2305,8 @@ export default function App() {
                   setMusicSelection({ mode: null, keys: [] });
                   setMusicFileModal(null);
                   setSelectedPlaylistId(null);
+                  setSettingsSheet(null);
+                  setSettingsSubPage(null);
                   setActiveTab(tab.id);
                 }}
                 className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors ${
@@ -2215,6 +2324,7 @@ export default function App() {
           })}
         </div>
       </nav>
+      )}
 
       {/* Modals & Full-Screen Studios */}
       <SortModal
@@ -2406,6 +2516,18 @@ export default function App() {
           className="fixed top-16 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-emerald-600/95 text-white text-xs font-bold shadow-2xl border border-emerald-300/40 backdrop-blur-md whitespace-nowrap max-w-[92vw] truncate"
         >
           {importToastMessage}
+        </div>
+      )}
+
+      {/* Non-intrusive Double-Back Exit Toast at Root Video Tab */}
+      {exitToastVisible && (
+        <div
+          data-testid="root-exit-toast"
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[82px] start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-[90] px-4 py-2 rounded-full bg-zinc-900/95 text-white text-xs font-semibold shadow-2xl border border-white/15 backdrop-blur-md whitespace-nowrap max-w-[90vw] truncate pointer-events-none mada-badge-enter"
+        >
+          {t.settings.backExitToast}
         </div>
       )}
     </div>

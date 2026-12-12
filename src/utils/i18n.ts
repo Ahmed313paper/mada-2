@@ -325,6 +325,19 @@ export interface Translations {
   };
   settings: {
     quickThemeToggle: string;
+    backToSettings: string;
+    backExitToast: string;
+    categories: {
+      playback: string;
+      recycleBin: string;
+      appearance: string;
+      data: string;
+      dataSub: string;
+      about: string;
+      aboutSub: string;
+      appVersionLabel: string;
+      privacyBadge: string;
+    };
     heroTitle: string;
     heroSubtitle: string;
     sectionTitle: string;
@@ -809,6 +822,19 @@ const AR: Translations = {
   },
   settings: {
     quickThemeToggle: 'تبديل المظهر سريعاً',
+    backToSettings: 'العودة إلى الإعدادات',
+    backExitToast: 'اسحب مرة أخرى للخروج',
+    categories: {
+      playback: 'التشغيل والإيماءات',
+      recycleBin: 'سلة المهملات',
+      appearance: 'المظهر والتخصيص',
+      data: 'البيانات والتخزين',
+      dataSub: 'إعادة فحص الذاكرة والنسخ الاحتياطي JSON',
+      about: 'حول التطبيق والتحديثات',
+      aboutSub: 'v2.4 • تحديثات GitHub ومشاركة QR',
+      appVersionLabel: 'إصدار التطبيق',
+      privacyBadge: '100% محلي بدون حساب',
+    },
     heroTitle: 'مَدى — MADA',
     heroSubtitle: 'الإصدار v2.4 • منظومة MIRVA',
     sectionTitle: 'الإعدادات',
@@ -1306,6 +1332,19 @@ const EN: Translations = {
   },
   settings: {
     quickThemeToggle: 'Quick Theme Toggle',
+    backToSettings: 'Back to Settings',
+    backExitToast: 'Swipe back again to exit',
+    categories: {
+      playback: 'Playback & Gestures',
+      recycleBin: 'Recycle Bin',
+      appearance: 'Appearance & Customization',
+      data: 'Data & Backup',
+      dataSub: 'Device storage rescan & JSON backup',
+      about: 'About & Updates',
+      aboutSub: 'v2.4 • GitHub updates & QR share',
+      appVersionLabel: 'App Version',
+      privacyBadge: '100% Local • No Account',
+    },
     heroTitle: 'مَدى — MADA',
     heroSubtitle: 'Version v2.4 • MIRVA Ecosystem',
     sectionTitle: 'Settings',
