@@ -86,6 +86,7 @@ export interface MadaMediaStorePluginInterface {
   requestNotificationPermission?(): Promise<{ granted: boolean }>;
   updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
   clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
+  exitApp?(): Promise<void>;
   addListener?(
     eventName: 'musicMediaAction',
     listenerFunc: (event: NativeMusicActionEvent) => void
@@ -372,6 +373,35 @@ export async function clearNativeMusicMediaSession(): Promise<void> {
     await MadaMediaStore.clearMusicMediaSession();
   } catch {
     // Ignore native session clear errors
+  }
+}
+
+export async function exitNativeApp(): Promise<void> {
+  if (isNativeAndroidOrIOS() && typeof MadaMediaStore.exitApp === 'function') {
+    try {
+      await MadaMediaStore.exitApp();
+      return;
+    } catch {
+      // Fall through to Capacitor App / window.close fallback
+    }
+  }
+
+  if (isNativeAndroidOrIOS()) {
+    try {
+      const mod = await import('@capacitor/app');
+      if (typeof mod.App?.exitApp === 'function') {
+        await mod.App.exitApp();
+        return;
+      }
+    } catch {
+      // Fall through to window.close
+    }
+  }
+
+  try {
+    window.close();
+  } catch {
+    // Ignore browser window.close() restrictions
   }
 }
 

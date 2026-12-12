@@ -698,6 +698,19 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun exitApp(call: PluginCall) {
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.resolve()
+            return
+        }
+        targetActivity.runOnUiThread {
+            call.resolve()
+            targetActivity.finishAffinity()
+        }
+    }
+
+    @PluginMethod
     fun setScreenOrientation(call: PluginCall) {
         val orientation = (call.getString("orientation") ?: "unlock").lowercase()
         val targetActivity = activity

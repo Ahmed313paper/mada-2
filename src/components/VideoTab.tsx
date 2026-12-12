@@ -721,6 +721,7 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
+                data-testid="btn-folder-back"
                 onClick={() => {
                   onChangeSelection({ mode: null, keys: [] });
                   onSelectFolder(null);

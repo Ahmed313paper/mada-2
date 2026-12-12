@@ -124,82 +124,124 @@ jobs:
 
           is_kotlin = target_path.endswith(".kt")
 
-          if "MadaMediaStorePlugin" not in src:
-              pkg_match = re.search(r"^(package\s+[^\r\n]+)", src, re.MULTILINE)
-              import_stmt = (
-                  "import com.mirva.mada.MadaMediaStorePlugin"
-                  if is_kotlin
-                  else "import com.mirva.mada.MadaMediaStorePlugin;"
-              )
+          def ensure_import(code: str, stmt: str) -> str:
+              if stmt in code:
+                  return code
+              pkg_match = re.search(r"^(package\s+[^\r\n]+)", code, re.MULTILINE)
               if pkg_match:
                   insert_at = pkg_match.end()
-                  src = src[:insert_at] + "\n\n" + import_stmt + src[insert_at:]
-              else:
-                  src = import_stmt + "\n" + src
+                  return code[:insert_at] + "\n\n" + stmt + code[insert_at:]
+              return stmt + "\n" + code
 
           if is_kotlin:
+              src = ensure_import(src, "import android.os.Bundle")
+              src = ensure_import(src, "import androidx.activity.OnBackPressedCallback")
+              src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin")
+
+              back_callback_kt = (
+                  "\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n"
+                  "            override fun handleOnBackPressed() {\n"
+                  "                bridge?.webView?.post {\n"
+                  '                    bridge?.webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent(\'mada:nativeBack\'));", null)\n'
+                  "                }\n"
+                  "            }\n"
+                  "        })"
+              )
+
               if "registerPlugin(MadaMediaStorePlugin::class.java)" not in src:
                   if "super.onCreate(savedInstanceState)" in src:
                       src = src.replace(
                           "super.onCreate(savedInstanceState)",
-                          "registerPlugin(MadaMediaStorePlugin::class.java)\n        super.onCreate(savedInstanceState)",
+                          "registerPlugin(MadaMediaStorePlugin::class.java)\n        super.onCreate(savedInstanceState)" + back_callback_kt,
                           1,
                       )
                   else:
-                      if "import android.os.Bundle" not in src:
-                          src = src.replace(
-                              "import com.mirva.mada.MadaMediaStorePlugin",
-                              "import android.os.Bundle\nimport com.mirva.mada.MadaMediaStorePlugin",
-                              1,
-                          )
                       on_create_block = (
                           " {\n"
                           "    override fun onCreate(savedInstanceState: Bundle?) {\n"
                           "        registerPlugin(MadaMediaStorePlugin::class.java)\n"
-                          "        super.onCreate(savedInstanceState)\n"
-                          "    }\n"
+                          "        super.onCreate(savedInstanceState)"
+                          + back_callback_kt
+                          + "\n    }\n"
                           "}"
                       )
                       if re.search(r"class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{", src):
                           src = re.sub(
                               r"class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{",
-                              "class MainActivity : BridgeActivity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        registerPlugin(MadaMediaStorePlugin::class.java)\n        super.onCreate(savedInstanceState)\n    }",
+                              lambda _: (
+                                  "class MainActivity : BridgeActivity() {\n"
+                                  "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+                                  "        registerPlugin(MadaMediaStorePlugin::class.java)\n"
+                                  "        super.onCreate(savedInstanceState)"
+                                  + back_callback_kt
+                                  + "\n    }"
+                              ),
                               src,
                               count=1,
                           )
                       else:
                           src = re.sub(
                               r"class\s+MainActivity\s*:\s*BridgeActivity\(\)",
-                              "class MainActivity : BridgeActivity()" + on_create_block,
+                              lambda _: "class MainActivity : BridgeActivity()" + on_create_block,
                               src,
                               count=1,
                           )
+              elif "mada:nativeBack" not in src and "super.onCreate(savedInstanceState)" in src:
+                  src = src.replace(
+                      "super.onCreate(savedInstanceState)",
+                      "super.onCreate(savedInstanceState)" + back_callback_kt,
+                      1,
+                  )
           else:
+              src = ensure_import(src, "import android.os.Bundle;")
+              src = ensure_import(src, "import androidx.activity.OnBackPressedCallback;")
+              src = ensure_import(src, "import com.mirva.mada.MadaMediaStorePlugin;")
+
+              back_callback_java = (
+                  "\n        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {\n"
+                  "            @Override\n"
+                  "            public void handleOnBackPressed() {\n"
+                  "                if (getBridge() != null && getBridge().getWebView() != null) {\n"
+                  "                    getBridge().getWebView().post(() ->\n"
+                  '                        getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new CustomEvent(\'mada:nativeBack\'));", null)\n'
+                  "                    );\n"
+                  "                }\n"
+                  "            }\n"
+                  "        });"
+              )
+
               if "registerPlugin(MadaMediaStorePlugin.class)" not in src:
                   if "super.onCreate(savedInstanceState);" in src:
                       src = src.replace(
                           "super.onCreate(savedInstanceState);",
-                          "registerPlugin(MadaMediaStorePlugin.class);\n        super.onCreate(savedInstanceState);",
+                          "registerPlugin(MadaMediaStorePlugin.class);\n        super.onCreate(savedInstanceState);" + back_callback_java,
                           1,
                       )
                   else:
-                      if "import android.os.Bundle;" not in src:
-                          src = src.replace(
-                              "import com.mirva.mada.MadaMediaStorePlugin;",
-                              "import android.os.Bundle;\nimport com.mirva.mada.MadaMediaStorePlugin;",
-                              1,
-                          )
                       src = re.sub(
                           r"(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)",
-                          r"\1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MadaMediaStorePlugin.class);\n        super.onCreate(savedInstanceState);\n    }",
+                          lambda m: (
+                              m.group(1)
+                              + "\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n"
+                              + "        registerPlugin(MadaMediaStorePlugin.class);\n"
+                              + "        super.onCreate(savedInstanceState);"
+                              + back_callback_java
+                              + "\n    }"
+                          ),
                           src,
                           count=1,
                       )
+              elif "mada:nativeBack" not in src and "super.onCreate(savedInstanceState);" in src:
+                  src = src.replace(
+                      "super.onCreate(savedInstanceState);",
+                      "super.onCreate(savedInstanceState);" + back_callback_java,
+                      1,
+                  )
 
           with open(target_path, "w", encoding="utf-8") as fh:
               fh.write(src)
 
-          print(f"Patched {target_path}")
+          print(f"Patched {target_path} with MadaMediaStorePlugin + OnBackPressedCallback")
           PY
 
       - name: Inject permissions into AndroidManifest.xml

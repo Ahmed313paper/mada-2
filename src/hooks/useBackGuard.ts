@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 
+export const NATIVE_BACK_EVENT = 'mada:nativeBack';
+export const BACK_DEBOUNCE_MS = 150;
 export const DOUBLE_BACK_EXIT_WINDOW_MS = 2000;
 
 export interface BackGuardLayer {
@@ -19,10 +21,14 @@ export interface CapacitorAppPluginLike {
 
 export interface UseBackGuardOptions {
   getCapacitorApp?: () => Promise<CapacitorAppPluginLike | null>;
-  /** Called on first back press/gesture at the root Video screen to show the exit toast */
+  /** Called on first back gesture at the root Video screen to show exit toast */
   onRootBackPrompt?: () => void;
-  /** Window in ms for the second back gesture to trigger exitApp() (default 2000ms) */
+  /** Called on second back gesture within exitWindowMs at root Video screen */
+  onRootExit?: () => Promise<void> | void;
+  /** Window in ms for the second back gesture to trigger exit (default 2000ms) */
   exitWindowMs?: number;
+  /** Debounce guard in ms preventing duplicate execution if nativeBack + popstate both fire */
+  debounceMs?: number;
 }
 
 export interface HistorySyncPlan {
@@ -33,6 +39,17 @@ export interface HistorySyncPlan {
 export interface RootBackExitDecision {
   shouldExit: boolean;
   nextLastRootBackAt: number;
+}
+
+/**
+ * Pure helper returning true when a duplicate back event arrives inside the 150ms debounce window.
+ */
+export function shouldDebounceBackEvent(
+  lastHandledAt: number,
+  now: number,
+  debounceMs: number = BACK_DEBOUNCE_MS
+): boolean {
+  return lastHandledAt > 0 && now >= lastHandledAt && now - lastHandledAt < debounceMs;
 }
 
 /**
@@ -90,24 +107,42 @@ export function computeHistorySyncPlan(
   return { action: 'none', count: 0 };
 }
 
+interface LatestBackState {
+  layers: BackGuardLayer[];
+  getCapacitorApp?: () => Promise<CapacitorAppPluginLike | null>;
+  onRootBackPrompt?: () => void;
+  onRootExit?: () => Promise<void> | void;
+  exitWindowMs: number;
+  debounceMs: number;
+}
+
 /**
- * Coordinates hardware/gesture Back navigation so open overlays/modals/players,
- * multi-select mode, Settings sub-pages, nested folder/playlist views, and
- * secondary root tabs step back deterministically before offering a clean
- * 2-second double-back exit to the Android home screen.
+ * Dual-layer stale-closure-free Back Navigation State Machine.
+ * - Listens directly to native Android `mada:nativeBack` dispatched by MainActivity's
+ *   `OnBackPressedCallback`, with `@capacitor/app` backButton and web `popstate`/`Escape`
+ *   fallbacks protected by a 150ms debounce guard.
+ * - Always reads current React state from `latestBackStateRef` (updated synchronously
+ *   every render) without re-attaching listeners.
  */
 export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOptions) {
-  const layersRef = useRef(layers);
-  layersRef.current = layers;
+  const latestBackStateRef = useRef<LatestBackState>({
+    layers,
+    getCapacitorApp: options?.getCapacitorApp,
+    onRootBackPrompt: options?.onRootBackPrompt,
+    onRootExit: options?.onRootExit,
+    exitWindowMs: options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS,
+    debounceMs: options?.debounceMs ?? BACK_DEBOUNCE_MS,
+  });
 
-  const getCapacitorAppRef = useRef(options?.getCapacitorApp);
-  getCapacitorAppRef.current = options?.getCapacitorApp;
-
-  const onRootBackPromptRef = useRef(options?.onRootBackPrompt);
-  onRootBackPromptRef.current = options?.onRootBackPrompt;
-
-  const exitWindowMsRef = useRef(options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS);
-  exitWindowMsRef.current = options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS;
+  // Synchronously refresh latest state on every render (zero stale closures)
+  latestBackStateRef.current = {
+    layers,
+    getCapacitorApp: options?.getCapacitorApp,
+    onRootBackPrompt: options?.onRootBackPrompt,
+    onRootExit: options?.onRootExit,
+    exitWindowMs: options?.exitWindowMs ?? DOUBLE_BACK_EXIT_WINDOW_MS,
+    debounceMs: options?.debounceMs ?? BACK_DEBOUNCE_MS,
+  };
 
   const activeIds = layers.filter((l) => l.active).map((l) => l.id);
   const activeCount = activeIds.length;
@@ -116,7 +151,9 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
   const pushedDepthRef = useRef(0);
   const targetDepthRef = useRef(activeCount);
   const pendingPopsRef = useRef(0);
-  const lastRootBackAtRef = useRef(0);
+  const rootExitArmedAtRef = useRef(0);
+  const lastHandledBackAtRef = useRef(0);
+  const capAppRef = useRef<CapacitorAppPluginLike | null>(null);
 
   targetDepthRef.current = activeCount;
 
@@ -129,9 +166,8 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
   })();
 
   const syncHistoryToTarget = () => {
-    // On native Android/iOS Capacitor, @capacitor/app's backButton listener owns
-    // the full back stack; pushing dummy browser history entries interferes with
-    // WebView canGoBack() and can swallow root exit gestures.
+    // On native Android/iOS Capacitor, MainActivity's OnBackPressedCallback owns
+    // the full back stack; avoid pushing browser history entries that interfere with WebView.
     if (isNative) return;
 
     const plan = computeHistorySyncPlan(
@@ -153,7 +189,6 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
         }
       }
     } else if (plan.action === 'pop') {
-      // A single window.history.go(-N) call dispatches exactly one popstate event.
       pendingPopsRef.current += 1;
       pushedDepthRef.current = Math.max(0, pushedDepthRef.current - plan.count);
       try {
@@ -167,22 +202,64 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
   useEffect(() => {
     targetDepthRef.current = activeCount;
     if (activeCount > 0) {
-      lastRootBackAtRef.current = 0;
+      rootExitArmedAtRef.current = 0;
     }
     syncHistoryToTarget();
   }, [activeKey, activeCount]);
 
-  useEffect(() => {
-    let disposed = false;
+  const handleNavigateBack = useCallback(
+    (opts?: { fromSystemEvent?: boolean; allowRootExit?: boolean }): boolean => {
+      const state = latestBackStateRef.current;
+      const now = Date.now();
 
-    const closeTopLayer = () => {
-      const top = resolveTopBackLayer(layersRef.current);
+      if (
+        opts?.fromSystemEvent &&
+        shouldDebounceBackEvent(lastHandledBackAtRef.current, now, state.debounceMs)
+      ) {
+        return true;
+      }
+      if (opts?.fromSystemEvent) {
+        lastHandledBackAtRef.current = now;
+      }
+
+      const top = resolveTopBackLayer(state.layers);
       if (top) {
-        lastRootBackAtRef.current = 0;
+        rootExitArmedAtRef.current = 0;
         top.onBack();
         return true;
       }
-      return false;
+
+      if (opts?.allowRootExit === false) {
+        return false;
+      }
+
+      const decision = resolveRootBackExit(
+        rootExitArmedAtRef.current,
+        now,
+        state.exitWindowMs
+      );
+      rootExitArmedAtRef.current = decision.nextLastRootBackAt;
+
+      if (decision.shouldExit) {
+        if (state.onRootExit) {
+          void state.onRootExit();
+        } else if (typeof capAppRef.current?.exitApp === 'function') {
+          void capAppRef.current.exitApp();
+        }
+      } else {
+        state.onRootBackPrompt?.();
+      }
+
+      return true;
+    },
+    []
+  );
+
+  useEffect(() => {
+    let disposed = false;
+
+    const handleNativeBackEvent = () => {
+      handleNavigateBack({ fromSystemEvent: true, allowRootExit: true });
     };
 
     const handlePopState = () => {
@@ -196,33 +273,33 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
         return;
       }
 
-      // Browser/PWABuilder already popped 1 history entry; decrement pushedDepth
-      // BEFORE closing the layer so React re-render matches 1:1 without re-pushing.
       pushedDepthRef.current = Math.max(0, pushedDepthRef.current - 1);
-      closeTopLayer();
+      handleNavigateBack({ fromSystemEvent: true, allowRootExit: false });
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        const closed = closeTopLayer();
+        const closed = handleNavigateBack({ fromSystemEvent: false, allowRootExit: false });
         if (closed) {
           e.preventDefault();
         }
       }
     };
 
+    window.addEventListener(NATIVE_BACK_EVENT, handleNativeBackEvent);
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeyDown);
 
-    // Capacitor Android hardware/gesture backButton hook via @capacitor/app
+    // Fallback Capacitor App backButton listener (deduplicated via 150ms debounce)
     let capHandle: { remove?: () => Promise<void> } | null = null;
 
-    const attachNativeBackListener = async () => {
+    const attachFallbackCapBackListener = async () => {
       let capApp: CapacitorAppPluginLike | null = null;
+      const getter = latestBackStateRef.current.getCapacitorApp;
 
-      if (getCapacitorAppRef.current) {
+      if (getter) {
         try {
-          capApp = await getCapacitorAppRef.current();
+          capApp = await getter();
         } catch {
           capApp = null;
         }
@@ -248,27 +325,14 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
           ).Capacitor?.Plugins?.App ?? null;
       }
 
-      if (disposed || !capApp?.addListener) return;
+      if (disposed) return;
+      capAppRef.current = capApp;
+
+      if (!capApp?.addListener) return;
 
       try {
         const handle = await capApp.addListener('backButton', () => {
-          const handled = closeTopLayer();
-          if (handled) return;
-
-          const decision = resolveRootBackExit(
-            lastRootBackAtRef.current,
-            Date.now(),
-            exitWindowMsRef.current
-          );
-          lastRootBackAtRef.current = decision.nextLastRootBackAt;
-
-          if (decision.shouldExit) {
-            if (typeof capApp?.exitApp === 'function') {
-              void capApp.exitApp();
-            }
-          } else {
-            onRootBackPromptRef.current?.();
-          }
+          handleNavigateBack({ fromSystemEvent: true, allowRootExit: true });
         });
         if (disposed) {
           await handle.remove?.();
@@ -280,15 +344,18 @@ export function useBackGuard(layers: BackGuardLayer[], options?: UseBackGuardOpt
       }
     };
 
-    void attachNativeBackListener();
+    void attachFallbackCapBackListener();
 
     return () => {
       disposed = true;
+      window.removeEventListener(NATIVE_BACK_EVENT, handleNativeBackEvent);
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyDown);
       if (capHandle?.remove) {
         capHandle.remove().catch(() => undefined);
       }
     };
-  }, [isNative]);
+  }, [isNative, handleNavigateBack]);
+
+  return { handleNavigateBack };
 }

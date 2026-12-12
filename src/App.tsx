@@ -84,6 +84,7 @@ import {
   clearNativeMusicMediaSession,
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
+  exitNativeApp,
   moveNativeMediaFiles,
   moveNativeMediaToTrash,
   permanentlyDeleteNativeMedia,
@@ -91,6 +92,8 @@ import {
   requestNativeNotificationPermission,
   restoreNativeMediaFromTrash,
   scanDeviceMedia,
+  setNativeImmersiveMode,
+  setNativeScreenOrientation,
   subscribeNativeMusicMediaActions,
   updateNativeMusicMediaSession,
 } from './native/mediaScanner';
@@ -565,16 +568,19 @@ export default function App() {
     }
   }, []);
 
-  // Deterministic hierarchical Back guard layers (lowest priority -> highest priority)
-  // Priority order on Back:
-  // 1. Active Overlays / Modals / Players (highest)
-  // 2. Multi-Select Mode
-  // 3. Settings Sub-Pages (returns to Settings root & restores Bottom Nav)
-  // 4. Opened Folder / Playlist / Artist
-  // 5. Non-Primary Root Tabs (music / settings -> video)
-  // 6. Root Video Tab Exit (first swipe -> 2s toast, second swipe -> App.exitApp())
+  // Deterministic 8-level Back Navigation State Machine (lowest index -> highest priority)
+  // Priority on Back:
+  // 1. Active Modals / Drawers (Delete Confirm, Item Options, Popovers, QR/Update/About)
+  // 2. Full-Screen Video Player (closes player + restores portrait & non-immersive mode)
+  // 3. Full-Screen Audio Player / MusicStudioModal (minimizes back to Music tab)
+  // 4. Multi-Select Mode (clears selection & restores Bottom Nav)
+  // 5. Settings Sub-Page (returns to Settings root & restores Bottom Nav)
+  // 6. Opened Folder / Playlist / Artist View (returns to tab root list)
+  // 7. Non-Primary Root Tab (music / settings -> video root)
+  // 8. Root Video Screen (1st back -> 2s toast, 2nd back within 2s -> exitNativeApp())
   useBackGuard(
     [
+      // Level 7: Non-Primary Root Tab
       {
         id: 'non-video-tab',
         active: activeTab !== 'video',
@@ -590,6 +596,7 @@ export default function App() {
           setActiveTab('video');
         },
       },
+      // Level 6: Opened Folder / Music Group View
       {
         id: 'folder-view',
         active: activeTab === 'video' && selectedFolderPath !== null,
@@ -606,6 +613,7 @@ export default function App() {
           setExpandedMusicGroupId(null);
         },
       },
+      // Level 5: Settings Sub-Page
       {
         id: 'settings-subpage',
         active: activeTab === 'settings' && settingsSubPage !== null,
@@ -614,6 +622,7 @@ export default function App() {
           setSettingsSubPage(null);
         },
       },
+      // Level 4: Multi-Select Mode
       {
         id: 'video-selection',
         active: isVideoSelectionMode,
@@ -624,6 +633,29 @@ export default function App() {
         active: isMusicSelectionMode,
         onBack: () => setMusicSelection({ mode: null, keys: [] }),
       },
+      // Level 3: Full-Screen Audio Player / Music Studio
+      {
+        id: 'music-studio',
+        active: musicStudioOpen,
+        onBack: () => {
+          setNowPlayingSheet('none');
+          setMusicStudioOpen(false);
+        },
+      },
+      // Level 2: Full-Screen Video Player
+      {
+        id: 'video-player',
+        active: activeVideo !== null,
+        onBack: () => {
+          setVideoDrawerSubModal('none');
+          setVideoPlayerPopover('none');
+          setActiveVideo(null);
+          setActivePlaylistQueue(null);
+          void setNativeImmersiveMode(false);
+          void setNativeScreenOrientation('portrait');
+        },
+      },
+      // Level 1 (Highest Priority): Active Modals, Sheets & Drawers
       {
         id: 'settings-sheet',
         active: activeTab === 'settings' && settingsSheet !== null,
@@ -671,27 +703,9 @@ export default function App() {
         onBack: () => setHeaderDownloadOpen(false),
       },
       {
-        id: 'music-studio',
-        active: musicStudioOpen,
-        onBack: () => {
-          setNowPlayingSheet('none');
-          setMusicStudioOpen(false);
-        },
-      },
-      {
         id: 'now-playing-sheet',
         active: musicStudioOpen && nowPlayingSheet !== 'none',
         onBack: () => setNowPlayingSheet('none'),
-      },
-      {
-        id: 'video-player',
-        active: activeVideo !== null,
-        onBack: () => {
-          setVideoDrawerSubModal('none');
-          setVideoPlayerPopover('none');
-          setActiveVideo(null);
-          setActivePlaylistQueue(null);
-        },
       },
       {
         id: 'video-player-popover',
@@ -710,6 +724,7 @@ export default function App() {
     {
       getCapacitorApp,
       onRootBackPrompt: triggerExitToast,
+      onRootExit: exitNativeApp,
       exitWindowMs: 2000,
     }
   );
