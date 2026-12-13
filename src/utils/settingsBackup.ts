@@ -14,13 +14,14 @@ import { DEFAULT_AUDIO_DSP_STATE } from './audioWavTrimmer';
 
 export type DevicePlatform = 'Android' | 'iOS' | 'Desktop';
 
-export const MADA_APP_VERSION = 'v2.4';
-export const MADA_SEMVER = '2.4.0';
+export const MADA_APP_VERSION = 'v2.5';
+export const MADA_SEMVER = '2.5.0';
 export const MADA_PACKAGE_ID = 'com.mirva.mada';
-export const MADA_OFFICIAL_URL = 'https://mada-six.vercel.app/';
+export const MADA_PUBLIC_URL = 'https://mada-six.vercel.app/';
+export const MADA_OFFICIAL_URL = MADA_PUBLIC_URL;
 export const MIRVA_ECOSYSTEM_URL = 'https://mirvax.vercel.app/';
 export const MADA_GITHUB_RELEASES_API =
-  'https://api.github.com/repos/Ahmed313paper/mada-2/releases/latest';
+  'https://api.github.com/repos/Ahmed313paper/project/releases?per_page=100';
 export const MADA_APK_RELEASE_URL =
   'https://github.com/Ahmed313paper/project/releases/download/v12222/mada.apk';
 

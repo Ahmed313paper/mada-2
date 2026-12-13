@@ -468,6 +468,11 @@ export interface Translations {
       nativeUpToDateMessage: string;
       nativeUpdateAvailableTitle: (tag: string) => string;
       nativeUpdateCta: string;
+      installUpdateNowBtn: (version: string) => string;
+      updateBadgeLabel: (version: string) => string;
+      downloadingApk: (pct: number) => string;
+      installPermissionPrompt: string;
+      installerLaunchedMsg: string;
       nativeOfflineError: string;
       quickLinksTitle: string;
       officialWebLink: string;
@@ -853,14 +858,14 @@ const AR: Translations = {
       data: 'البيانات والتخزين',
       dataSub: 'إعادة فحص الذاكرة والنسخ الاحتياطي JSON',
       about: 'حول التطبيق والتحديثات',
-      aboutSub: 'v2.4 • تحديثات GitHub ومشاركة QR',
+      aboutSub: 'v2.5.0 • تحديثات GitHub ومشاركة QR',
       appVersionLabel: 'إصدار التطبيق',
       privacyBadge: '100% محلي بدون حساب',
     },
     heroTitle: 'مَدى — MADA',
-    heroSubtitle: 'الإصدار v2.4 • منظومة MIRVA',
+    heroSubtitle: 'الإصدار v2.5.0 • منظومة MIRVA',
     sectionTitle: 'الإعدادات',
-    versionBadge: 'v2.4',
+    versionBadge: 'v2.5.0',
     privacySummary:
       'تعمل جميع أدوات التشغيل والميكسر والمعالجة داخل جهازك بدون إنترنت. لا تُرفع ملفاتك إلى أي خادم خارجي.',
     privacyCardTitle: 'خصوصية محلية 100% — بدون حساب',
@@ -960,7 +965,7 @@ const AR: Translations = {
     aboutModal: {
       title: 'حول مَدى — MADA',
       subtitle: 'مشغّل وسائط واستوديو صوتي ضمن منظومة MIRVA / ميرفا',
-      versionRow: 'الإصدار الحالي: v2.4 (2.4.0)',
+      versionRow: 'الإصدار الحالي: v2.5.0 (250)',
       developerRow: 'التطوير: منظومة MIRVA • ميرفا',
       engineRow: 'المعالجة: محرك Web Audio DSP + جسر MediaStore المحلي',
       formatsTipTitle: 'التنسيقات والملفات المدعومة',
@@ -982,14 +987,19 @@ const AR: Translations = {
       installedPwaLabel: 'التطبيق مثبّت ويعمل بالوضع المستقل',
       checkUpdatesBtn: 'فحص التحديثات الآن',
       checkingUpdates: 'جارٍ فحص التحديثات...',
-      upToDateMessage: 'أنت تستخدم أحدث إصدار متاح (v2.4).',
-      nativeBadge: 'تطبيق أندرويد أصلي • Capacitor APK',
+      upToDateMessage: 'أنت تستخدم أحدث إصدار متاح (v2.5.0).',
+      nativeBadge: 'تطبيق أندرويد أصلي • v2.5.0',
       nativePackageLabel: 'معرّف الحزمة',
       nativeEngineLabel: 'محرك التشغيل النشط',
       nativeEngineValue: 'Media3 Audio + Direct Storage',
-      nativeUpToDateMessage: 'أنت تستخدم أحدث إصدار رسمي v2.4.0',
+      nativeUpToDateMessage: 'أنت تستخدم أحدث إصدار رسمي v2.5.0',
       nativeUpdateAvailableTitle: (tag: string) => `يتوفر إصدار جديد (${tag})`,
       nativeUpdateCta: 'تحديث إلى الإصدار الجديد (APK)',
+      installUpdateNowBtn: (version: string) => `تحديث التطبيق الآن (v${version})`,
+      updateBadgeLabel: (version: string) => `تحديث v${version}`,
+      downloadingApk: (pct: number) => `جارٍ تحميل التحديث... ${pct}%`,
+      installPermissionPrompt: 'يرجى تفعيل «السماح من هذا المصدر» ثم اضغط تحديث التطبيق الآن مجدداً.',
+      installerLaunchedMsg: 'تم فتح مثبّت أندرويد لإكمال التحديث.',
       nativeOfflineError: 'تعذر الاتصال بالخادم — تحقق من اتصال الإنترنت وحاول مجدداً.',
       quickLinksTitle: 'روابط مَدى ومنظومة ميرفا',
       officialWebLink: 'فتح موقع مَدى الرسمي (Web)',
@@ -1006,7 +1016,7 @@ const AR: Translations = {
         'خصوصية محلية 100% — لا سحابة ولا حسابات ولا أي تتبع.',
       ],
     },
-    footerVersionTitle: 'v2.4 مَدى • MADA',
+    footerVersionTitle: 'v2.5.0 مَدى • MADA',
     footerDescription:
       'من تطوير MIRVA (ميرفا) — مشغّل وسائط واستوديو صوتي محلي بالكامل بدون سحابة أو تتبع.',
     footerMirvaSignature: 'MIRVA • ميرفا',
@@ -1385,14 +1395,14 @@ const EN: Translations = {
       data: 'Data & Backup',
       dataSub: 'Device storage rescan & JSON backup',
       about: 'About & Updates',
-      aboutSub: 'v2.4 • GitHub updates & QR share',
+      aboutSub: 'v2.5.0 • GitHub updates & QR share',
       appVersionLabel: 'App Version',
       privacyBadge: '100% Local • No Account',
     },
     heroTitle: 'مَدى — MADA',
-    heroSubtitle: 'Version v2.4 • MIRVA Ecosystem',
+    heroSubtitle: 'Version v2.5.0 • MIRVA Ecosystem',
     sectionTitle: 'Settings',
-    versionBadge: 'v2.4',
+    versionBadge: 'v2.5.0',
     privacySummary:
       'All playback, DSP mixing, and audio trimming run locally inside your device without internet. Your media files never leave your device.',
     privacyCardTitle: '100% Local Privacy — No Account Needed',
@@ -1492,7 +1502,7 @@ const EN: Translations = {
     aboutModal: {
       title: 'About مَدى — MADA',
       subtitle: 'Local Media Player & Audio DSP Studio in the MIRVA Ecosystem',
-      versionRow: 'Version: v2.4 (2.4.0)',
+      versionRow: 'Version: v2.5.0 (250)',
       developerRow: 'Developer: MIRVA • ميرفا',
       engineRow: 'Engine: Web Audio DSP + Native Android MediaStore Bridge',
       formatsTipTitle: 'Supported Formats & Lyrics',
@@ -1514,14 +1524,19 @@ const EN: Translations = {
       installedPwaLabel: 'Running in Standalone App Mode',
       checkUpdatesBtn: 'Check for Updates Now',
       checkingUpdates: 'Checking updates...',
-      upToDateMessage: 'You are on the latest available release (v2.4).',
-      nativeBadge: 'Native Android App • Capacitor APK',
+      upToDateMessage: 'You are on the latest available release (v2.5.0).',
+      nativeBadge: 'Native Android App • v2.5.0',
       nativePackageLabel: 'Package ID',
       nativeEngineLabel: 'Active Native Engine',
       nativeEngineValue: 'Media3 Audio + Direct Storage',
-      nativeUpToDateMessage: 'You are running the latest official release v2.4.0',
+      nativeUpToDateMessage: 'You are running the latest official release v2.5.0',
       nativeUpdateAvailableTitle: (tag: string) => `New release available (${tag})`,
       nativeUpdateCta: 'Update to New Release (APK)',
+      installUpdateNowBtn: (version: string) => `Update App Now (v${version})`,
+      updateBadgeLabel: (version: string) => `Update v${version}`,
+      downloadingApk: (pct: number) => `Downloading update... ${pct}%`,
+      installPermissionPrompt: 'Please enable "Allow from this source", then tap Update App Now again.',
+      installerLaunchedMsg: 'Android PackageInstaller opened to complete the update.',
       nativeOfflineError: 'Unable to reach GitHub Releases — check your connection and try again.',
       quickLinksTitle: 'MADA & MIRVA Quick Links',
       officialWebLink: 'Open Official MADA Web App',
@@ -1538,7 +1553,7 @@ const EN: Translations = {
         '100% local privacy — zero cloud uploads, accounts, or tracking.',
       ],
     },
-    footerVersionTitle: 'v2.4 مَدى • MADA',
+    footerVersionTitle: 'v2.5.0 مَدى • MADA',
     footerDescription:
       'Developed by MIRVA (ميرفا) — 100% local media player and audio studio with zero cloud or tracking.',
     footerMirvaSignature: 'MIRVA • ميرفا',

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -19,102 +19,65 @@ import {
 } from 'lucide-react';
 import { AppLanguage } from '../types/media';
 import { getTranslations } from '../utils/i18n';
+import { formatBytes } from '../utils/mediaLogic';
+import {
+  APP_CURRENT_VERSION,
+  MADA_PUBLIC_URL,
+  MadaUpdateInfo,
+  checkForMadaUpdate,
+} from '../utils/appUpdater';
 import {
   MADA_APK_RELEASE_URL,
-  MADA_GITHUB_RELEASES_API,
-  MADA_OFFICIAL_URL,
   MADA_PACKAGE_ID,
-  MADA_SEMVER,
   MIRVA_ECOSYSTEM_URL,
   detectDevicePlatform,
-  isRemoteVersionNewer,
 } from '../utils/settingsBackup';
+import {
+  ApkDownloadProgressEvent,
+  downloadAndInstallNativeApk,
+  subscribeApkDownloadProgress,
+} from '../native/mediaScanner';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface SmartDownloadModalProps {
   open: boolean;
   onClose: () => void;
   language: AppLanguage;
-}
-
-export type NativeReleaseCheckState =
-  | { status: 'idle' }
-  | { status: 'checking' }
-  | { status: 'up_to_date' }
-  | {
-      status: 'update_available';
-      tagName: string;
-      notes: string;
-      downloadUrl: string;
-    }
-  | { status: 'error' };
-
-interface GitHubReleaseAsset {
-  name?: string;
-  browser_download_url?: string;
-}
-
-interface GitHubLatestReleaseResponse {
-  tag_name?: string;
-  body?: string;
-  html_url?: string;
-  assets?: GitHubReleaseAsset[];
-}
-
-export async function checkLatestNativeApkRelease(): Promise<NativeReleaseCheckState> {
-  try {
-    const response = await fetch(MADA_GITHUB_RELEASES_API, {
-      headers: { Accept: 'application/vnd.github+json' },
-      cache: 'no-store',
-    });
-    if (response.status === 404) {
-      return { status: 'up_to_date' };
-    }
-    if (!response.ok) {
-      return { status: 'error' };
-    }
-    const data = (await response.json()) as GitHubLatestReleaseResponse;
-    const tag = (data.tag_name || '').trim();
-    if (!tag || !isRemoteVersionNewer(tag, MADA_SEMVER)) {
-      return { status: 'up_to_date' };
-    }
-    const apkAsset = (data.assets || []).find(
-      (a) =>
-        typeof a.browser_download_url === 'string' &&
-        (a.name?.toLowerCase().endsWith('.apk') ||
-          a.browser_download_url.toLowerCase().endsWith('.apk'))
-    );
-    const downloadUrl =
-      apkAsset?.browser_download_url || data.html_url || MADA_APK_RELEASE_URL;
-    const notes = (data.body || '').trim();
-    return {
-      status: 'update_available',
-      tagName: tag,
-      notes,
-      downloadUrl,
-    };
-  } catch {
-    return { status: 'error' };
-  }
+  updateInfo?: MadaUpdateInfo | null;
+  onCheckForUpdate?: () => Promise<MadaUpdateInfo>;
 }
 
 export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
   open,
   onClose,
   language,
+  updateInfo: externalUpdateInfo,
+  onCheckForUpdate,
 }) => {
   const t = getTranslations(language);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateResult, setUpdateResult] = useState<string | null>(null);
-  const [nativeReleaseState, setNativeReleaseState] = useState<NativeReleaseCheckState>({
-    status: 'idle',
-  });
+  const [localUpdateInfo, setLocalUpdateInfo] = useState<MadaUpdateInfo | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgressEvent | null>(null);
+  const [isDownloadingApk, setIsDownloadingApk] = useState(false);
+  const [installNotice, setInstallNotice] = useState<{ kind: 'info' | 'warn'; msg: string } | null>(
+    null
+  );
   const [showPwaGuide, setShowPwaGuide] = useState(false);
+
+  const activeUpdate = localUpdateInfo ?? externalUpdateInfo ?? null;
+  const isNativeApk = Capacitor.isNativePlatform();
+
+  useEffect(() => {
+    if (!open || !isNativeApk) return;
+    return subscribeApkDownloadProgress((evt) => {
+      setDownloadProgress(evt);
+    });
+  }, [open, isNativeApk]);
 
   if (!open) return null;
 
-  const isNativeApk = Capacitor.isNativePlatform();
   const platform = detectDevicePlatform();
   const PlatformIcon = platform === 'Desktop' ? Laptop : Smartphone;
 
@@ -127,16 +90,15 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
   };
 
   const handleCheckUpdates = async () => {
-    if (isNativeApk) {
-      setNativeReleaseState({ status: 'checking' });
-      const res = await checkLatestNativeApkRelease();
-      setNativeReleaseState(res);
-      return;
-    }
-
     setCheckingUpdates(true);
     setUpdateResult(null);
+    setInstallNotice(null);
     try {
+      if (isNativeApk) {
+        const res = onCheckForUpdate ? await onCheckForUpdate() : await checkForMadaUpdate();
+        setLocalUpdateInfo(res);
+        return;
+      }
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration();
         await reg?.update().catch(() => undefined);
@@ -145,6 +107,35 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
       setUpdateResult(t.settings.downloadCenter.upToDateMessage);
     } finally {
       setCheckingUpdates(false);
+    }
+  };
+
+  const handleDownloadAndInstallApk = async () => {
+    const apkUrl = activeUpdate?.apkDownloadUrl;
+    if (!apkUrl || isDownloadingApk) return;
+    setIsDownloadingApk(true);
+    setInstallNotice(null);
+    setDownloadProgress({ progress: 0, downloadedBytes: 0, totalBytes: 0 });
+    try {
+      const res = await downloadAndInstallNativeApk(apkUrl, activeUpdate.latestVersion);
+      if (res.needsInstallPermission) {
+        setInstallNotice({
+          kind: 'warn',
+          msg: t.settings.downloadCenter.installPermissionPrompt,
+        });
+      } else if (res.started) {
+        setInstallNotice({
+          kind: 'info',
+          msg: t.settings.downloadCenter.installerLaunchedMsg,
+        });
+      } else {
+        setInstallNotice({
+          kind: 'warn',
+          msg: res.error || t.settings.downloadCenter.nativeOfflineError,
+        });
+      }
+    } finally {
+      setIsDownloadingApk(false);
     }
   };
 
@@ -206,7 +197,7 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                     <span>{t.settings.downloadCenter.nativeBadge}</span>
                   </span>
                   <span className="font-mono-num text-xs font-bold text-emerald-500">
-                    v{MADA_SEMVER}
+                    v{APP_CURRENT_VERSION}
                   </span>
                 </div>
 
@@ -236,39 +227,9 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                 </div>
               </div>
 
-              {/* 2. Smart GitHub Releases Update Check */}
+              {/* 2. Smart Ahmed313paper/project Update Card & Native In-App Downloader */}
               <div className="space-y-2.5">
-                <button
-                  type="button"
-                  data-testid="btn-center-check-updates"
-                  disabled={nativeReleaseState.status === 'checking'}
-                  onClick={handleCheckUpdates}
-                  className="w-full min-h-[48px] px-4 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/30 transition-colors"
-                >
-                  <RefreshCw
-                    className={`w-4 h-4 ${
-                      nativeReleaseState.status === 'checking' ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>
-                    {nativeReleaseState.status === 'checking'
-                      ? t.settings.downloadCenter.checkingUpdates
-                      : t.settings.downloadCenter.checkUpdatesBtn}
-                  </span>
-                </button>
-
-                {nativeReleaseState.status === 'up_to_date' && (
-                  <div
-                    role="status"
-                    data-testid="native-update-up-to-date"
-                    className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-500"
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{t.settings.downloadCenter.nativeUpToDateMessage}</span>
-                  </div>
-                )}
-
-                {nativeReleaseState.status === 'update_available' && (
+                {activeUpdate?.hasUpdate ? (
                   <div
                     role="status"
                     data-testid="native-update-available"
@@ -277,32 +238,86 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm font-bold text-emerald-400">
                         {t.settings.downloadCenter.nativeUpdateAvailableTitle(
-                          nativeReleaseState.tagName
+                          `v${activeUpdate.latestVersion}`
                         )}
                       </p>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono-num text-[11px] font-bold">
-                        {nativeReleaseState.tagName}
+                      <span className="px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 font-mono-num text-[11px] font-bold">
+                        v{activeUpdate.latestVersion}
                       </span>
                     </div>
-                    {nativeReleaseState.notes && (
+                    {activeUpdate.releaseNotes && (
                       <p className="text-xs text-[var(--mada-muted)] leading-relaxed whitespace-pre-line line-clamp-4">
-                        {nativeReleaseState.notes}
+                        {activeUpdate.releaseNotes}
                       </p>
                     )}
-                    <a
-                      href={nativeReleaseState.downloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="btn-download-new-apk"
-                      className="w-full min-h-[46px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span>{t.settings.downloadCenter.nativeUpdateCta}</span>
-                    </a>
-                  </div>
-                )}
 
-                {nativeReleaseState.status === 'error' && (
+                    {isDownloadingApk && downloadProgress && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-400 tabular-nums">
+                          <span>
+                            {t.settings.downloadCenter.downloadingApk(downloadProgress.progress)}
+                          </span>
+                          {downloadProgress.totalBytes > 0 && (
+                            <span dir="ltr">
+                              {formatBytes(downloadProgress.downloadedBytes, language)} /{' '}
+                              {formatBytes(downloadProgress.totalBytes, language)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-black/30 overflow-hidden">
+                          <div
+                            className="h-full bg-[#10B981] rounded-full transition-[width] duration-150"
+                            style={{ width: `${downloadProgress.progress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {activeUpdate.apkDownloadUrl ? (
+                      <button
+                        type="button"
+                        disabled={isDownloadingApk}
+                        data-testid="btn-download-new-apk"
+                        onClick={handleDownloadAndInstallApk}
+                        className="w-full min-h-[46px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>
+                          {isDownloadingApk && downloadProgress
+                            ? t.settings.downloadCenter.downloadingApk(downloadProgress.progress)
+                            : t.settings.downloadCenter.installUpdateNowBtn(
+                                activeUpdate.latestVersion
+                              )}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={activeUpdate.releaseHtmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full min-h-[46px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>
+                          {t.settings.downloadCenter.installUpdateNowBtn(
+                            activeUpdate.latestVersion
+                          )}
+                        </span>
+                      </a>
+                    )}
+                  </div>
+                ) : activeUpdate && !activeUpdate.error ? (
+                  <div
+                    role="status"
+                    data-testid="native-update-up-to-date"
+                    className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-500"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t.settings.downloadCenter.nativeUpToDateMessage}</span>
+                  </div>
+                ) : null}
+
+                {activeUpdate?.error && (
                   <div
                     role="status"
                     className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-amber-400"
@@ -311,6 +326,39 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                     <span>{t.settings.downloadCenter.nativeOfflineError}</span>
                   </div>
                 )}
+
+                {installNotice && (
+                  <div
+                    role="status"
+                    className={`rounded-2xl border p-3.5 flex items-center gap-2.5 text-xs font-semibold ${
+                      installNotice.kind === 'info'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-500'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-400'
+                    }`}
+                  >
+                    {installNotice.kind === 'info' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{installNotice.msg}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="btn-center-check-updates"
+                  disabled={checkingUpdates || isDownloadingApk}
+                  onClick={handleCheckUpdates}
+                  className="w-full min-h-[46px] px-4 rounded-2xl mada-elevated hover:border-emerald-500/45 disabled:opacity-60 text-[var(--mada-text)] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <RefreshCw className={`w-4 h-4 text-emerald-500 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                  <span>
+                    {checkingUpdates
+                      ? t.settings.downloadCenter.checkingUpdates
+                      : t.settings.downloadCenter.checkUpdatesBtn}
+                  </span>
+                </button>
               </div>
 
               {/* 3. Quick Links Card */}
@@ -319,7 +367,7 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                   {t.settings.downloadCenter.quickLinksTitle}
                 </p>
                 <a
-                  href={MADA_OFFICIAL_URL}
+                  href={MADA_PUBLIC_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--mada-border)] hover:border-emerald-500/45 flex items-center justify-between gap-2 text-xs font-semibold text-[var(--mada-text)] transition-colors"
@@ -358,13 +406,13 @@ export const SmartDownloadModal: React.FC<SmartDownloadModalProps> = ({
                   </span>
                 </div>
                 <span className="font-mono-num text-xs font-bold text-[var(--mada-muted)] shrink-0">
-                  v2.4
+                  v{APP_CURRENT_VERSION}
                 </span>
               </div>
 
               <div className="space-y-2.5">
                 <a
-                  href={MADA_APK_RELEASE_URL}
+                  href={activeUpdate?.apkDownloadUrl || MADA_APK_RELEASE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="btn-download-apk"

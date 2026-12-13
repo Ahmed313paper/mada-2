@@ -64,6 +64,11 @@ import {
 import { DEFAULT_AUDIO_DSP_STATE } from './utils/audioWavTrimmer';
 import { parseMadaBackup, serializeMadaBackup } from './utils/settingsBackup';
 import {
+  MadaUpdateInfo,
+  checkForMadaUpdate,
+  loadCachedMadaUpdate,
+} from './utils/appUpdater';
+import {
   TrashedMediaItem,
   createTrashedMediaItem,
   isItemTrashed,
@@ -296,6 +301,9 @@ export default function App() {
 
   const [allFilesAccessGranted, setAllFilesAccessGranted] = useState<boolean>(
     () => !isNativeAndroidOrIOS()
+  );
+  const [updateInfo, setUpdateInfo] = useState<MadaUpdateInfo | null>(() =>
+    loadCachedMadaUpdate()
   );
   const [pendingAllFilesDelete, setPendingAllFilesDelete] = useState<
     | null
@@ -584,6 +592,28 @@ export default function App() {
     }
 
     return res.items.length + persisted.items.length;
+  }, []);
+
+  const handleRefreshUpdateCheck = useCallback(async () => {
+    const info = await checkForMadaUpdate();
+    setUpdateInfo(info);
+    return info;
+  }, []);
+
+  // SnapTube-style background update checker (~2 seconds after app launch)
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void checkForMadaUpdate().then((info) => {
+        if (active) {
+          setUpdateInfo(info);
+        }
+      });
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const refreshAllFilesAccessStatus = useCallback(async () => {
@@ -2554,7 +2584,7 @@ export default function App() {
         <header
           data-testid="settings-subpage-header"
           dir="ltr"
-          className="shrink-0 z-30 mada-header pt-[env(safe-area-inset-top)]"
+          className="fixed top-0 inset-x-0 z-30 mada-header pt-[env(safe-area-inset-top)]"
         >
           <div className="h-[58px] px-3 md:px-6 flex items-center justify-between gap-3">
             <button
@@ -2780,7 +2810,9 @@ export default function App() {
           >
             <div
               className={`w-full max-w-6xl mx-auto px-4 md:px-6 ${
-                isInSettingsSubPage ? 'pt-6 sm:pt-7' : 'pt-5'
+                isInSettingsSubPage
+                  ? 'pt-[calc(4.75rem+env(safe-area-inset-top))]'
+                  : 'pt-5'
               } ${mainBottomPadding}`}
             >
               <SettingsTab
@@ -2793,6 +2825,8 @@ export default function App() {
                 activeSubPage={settingsSubPage}
                 activeSheet={settingsSheet}
                 allFilesAccessGranted={allFilesAccessGranted}
+                updateInfo={updateInfo}
+                onCheckForUpdate={handleRefreshUpdateCheck}
                 onRequestAllFilesAccess={handleRequestAllFilesAccessFromSettings}
                 onRefreshAllFilesAccess={async () => {
                   await refreshAllFilesAccessStatus();
@@ -2905,7 +2939,16 @@ export default function App() {
                     : 'text-[var(--mada-muted)] hover:text-[var(--mada-text)] font-medium'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <span className="relative inline-flex">
+                  <Icon className="w-5 h-5" />
+                  {tab.id === 'settings' && updateInfo?.hasUpdate && (
+                    <span
+                      data-testid="nav-settings-update-dot"
+                      className="absolute -top-0.5 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-black animate-pulse"
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
                 <span className="text-[11px] leading-none whitespace-nowrap">
                   {tab.label}
                 </span>
@@ -2947,6 +2990,8 @@ export default function App() {
         open={headerDownloadOpen}
         onClose={() => setHeaderDownloadOpen(false)}
         language={language}
+        updateInfo={updateInfo}
+        onCheckForUpdate={handleRefreshUpdateCheck}
       />
 
       <VideoPlayerModal

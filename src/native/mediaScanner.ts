@@ -85,6 +85,12 @@ export interface ExternalMediaPayload {
   receivedAt?: number;
 }
 
+export interface ApkDownloadProgressEvent {
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 export interface MadaMediaStorePluginInterface {
   scanAllMedia(): Promise<{
     items: NativeMediaRecord[];
@@ -153,6 +159,11 @@ export interface MadaMediaStorePluginInterface {
   clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
   vibrateOnce?(): Promise<void>;
   triggerHaptic?(): Promise<void>;
+  downloadAndInstallApk?(options: { url: string; version: string }): Promise<{
+    started?: boolean;
+    needsInstallPermission?: boolean;
+    filePath?: string;
+  }>;
   exitApp?(): Promise<void>;
   addListener?(
     eventName: 'musicMediaAction',
@@ -694,6 +705,48 @@ export async function triggerNativeHaptic(): Promise<void> {
   } catch {
     // Ignore unsupported web vibration API
   }
+}
+
+export async function downloadAndInstallNativeApk(
+  url: string,
+  version: string
+): Promise<{ started: boolean; needsInstallPermission?: boolean; error?: string }> {
+  if (!isNativeAndroidOrIOS() || typeof MadaMediaStore.downloadAndInstallApk !== 'function') {
+    return { started: false, error: 'Native installer unavailable' };
+  }
+  try {
+    const res = await MadaMediaStore.downloadAndInstallApk({ url, version });
+    return {
+      started: Boolean(res.started),
+      needsInstallPermission: Boolean(res.needsInstallPermission),
+    };
+  } catch (err) {
+    return {
+      started: false,
+      error: err instanceof Error ? err.message : 'APK download failed',
+    };
+  }
+}
+
+export function subscribeApkDownloadProgress(
+  listener: (event: ApkDownloadProgressEvent) => void
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => undefined;
+  }
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<Partial<ApkDownloadProgressEvent>>).detail;
+    if (!detail || typeof detail.progress !== 'number') return;
+    listener({
+      progress: Math.max(0, Math.min(100, Math.round(detail.progress))),
+      downloadedBytes: Number(detail.downloadedBytes) || 0,
+      totalBytes: Number(detail.totalBytes) || 0,
+    });
+  };
+  window.addEventListener('mada:apkDownloadProgress', handler);
+  return () => {
+    window.removeEventListener('mada:apkDownloadProgress', handler);
+  };
 }
 
 export async function exitNativeApp(): Promise<void> {

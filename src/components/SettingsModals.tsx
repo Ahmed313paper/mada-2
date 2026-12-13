@@ -11,7 +11,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { AppLanguage } from '../types/media';
 import { getTranslations } from '../utils/i18n';
-import { MADA_OFFICIAL_URL } from '../utils/settingsBackup';
+import { MADA_PUBLIC_URL } from '../utils/appUpdater';
 import { MirvaSheet } from './MirvaSheet';
 
 interface QrShareModalProps {
@@ -26,13 +26,13 @@ export const QrShareModal: React.FC<QrShareModalProps> = ({ open, onClose, langu
   const [copied, setCopied] = useState(false);
 
   const shareUrl = (() => {
-    if (Capacitor.isNativePlatform()) return MADA_OFFICIAL_URL;
-    if (typeof window === 'undefined') return MADA_OFFICIAL_URL;
+    if (Capacitor.isNativePlatform()) return MADA_PUBLIC_URL;
+    if (typeof window === 'undefined') return MADA_PUBLIC_URL;
     const host = window.location.hostname;
     if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
-      return MADA_OFFICIAL_URL;
+      return MADA_PUBLIC_URL;
     }
-    return MADA_OFFICIAL_URL;
+    return MADA_PUBLIC_URL;
   })();
 
   useEffect(() => {

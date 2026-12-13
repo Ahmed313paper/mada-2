@@ -33,6 +33,7 @@ import android.util.Size
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -48,6 +49,8 @@ import com.getcapacitor.annotation.PermissionCallback
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 @CapacitorPlugin(
@@ -1467,6 +1470,192 @@ class MadaMediaStorePlugin : Plugin() {
             }
             call.resolve()
         }
+    }
+
+    @PluginMethod
+    fun downloadAndInstallApk(call: PluginCall) {
+        val downloadUrl = (call.getString("url") ?: "").trim()
+        val rawVersion = (call.getString("version") ?: "latest").trim()
+        val safeVersion = rawVersion.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
+
+        if (!downloadUrl.startsWith("https://") && !downloadUrl.startsWith("http://")) {
+            call.reject("Invalid APK download URL")
+            return
+        }
+
+        // Android 8.0+ (API 26+): ensure Unknown App Sources install permission is granted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val targetActivity = activity
+            if (targetActivity != null) {
+                targetActivity.runOnUiThread {
+                    runCatching {
+                        val settingsIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        targetActivity.startActivity(settingsIntent)
+                    }
+                }
+            }
+            val needPerm = JSObject()
+            needPerm.put("started", false)
+            needPerm.put("needsInstallPermission", true)
+            call.resolve(needPerm)
+            return
+        }
+
+        Thread {
+            var connection: HttpURLConnection? = null
+            var apkFile: File? = null
+            try {
+                val baseCache = context.externalCacheDir ?: context.cacheDir
+                val updatesDir = File(baseCache, "updates")
+                if (!updatesDir.exists()) {
+                    updatesDir.mkdirs()
+                }
+                // Remove stale APK files in updates/ before downloading the new build
+                updatesDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.name.endsWith(".apk", ignoreCase = true)) {
+                        runCatching { existing.delete() }
+                    }
+                }
+
+                val targetFile = File(updatesDir, "MADA-v$safeVersion.apk")
+                apkFile = targetFile
+
+                var currentUrl = downloadUrl
+                var redirects = 0
+                while (redirects < 6) {
+                    val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "MADA-Android-Updater/2.5.0")
+                        setRequestProperty("Accept", "application/octet-stream,application/vnd.android.package-archive,*/*")
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val location = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        if (location.isNullOrBlank()) {
+                            throw IllegalStateException("Redirect without Location header")
+                        }
+                        currentUrl = URL(URL(currentUrl), location).toString()
+                        redirects++
+                        continue
+                    }
+                    connection = conn
+                    break
+                }
+
+                val activeConn = connection ?: throw IllegalStateException("Too many redirects while downloading APK")
+                val statusCode = activeConn.responseCode
+                if (statusCode !in 200..299) {
+                    throw IllegalStateException("APK download failed with HTTP $statusCode")
+                }
+
+                val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    activeConn.contentLengthLong
+                } else {
+                    activeConn.contentLength.toLong()
+                }
+
+                var downloadedBytes = 0L
+                var lastReportedProgress = -1
+                var lastEmitAtMs = 0L
+
+                fun emitProgress(pct: Int, force: Boolean = false) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (!force && pct == lastReportedProgress && now - lastEmitAtMs < 150L) return
+                    lastReportedProgress = pct
+                    lastEmitAtMs = now
+                    val detail = JSObject().apply {
+                        put("progress", pct.coerceIn(0, 100))
+                        put("downloadedBytes", downloadedBytes)
+                        put("totalBytes", totalBytes.coerceAtLeast(0L))
+                    }
+                    val json = detail.toString()
+                    bridge?.webView?.post {
+                        bridge?.webView?.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('mada:apkDownloadProgress', { detail: $json }));",
+                            null
+                        )
+                    }
+                }
+
+                emitProgress(0, force = true)
+
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            val pct = if (totalBytes > 0L) {
+                                ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                            } else {
+                                0
+                            }
+                            emitProgress(pct)
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (!targetFile.exists() || targetFile.length() <= 0L) {
+                    throw IllegalStateException("Downloaded APK file is empty")
+                }
+
+                emitProgress(100, force = true)
+
+                val contentUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    targetFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+
+                val targetActivity = activity
+                if (targetActivity != null) {
+                    targetActivity.runOnUiThread {
+                        try {
+                            targetActivity.startActivity(installIntent)
+                            val res = JSObject()
+                            res.put("started", true)
+                            res.put("needsInstallPermission", false)
+                            res.put("filePath", targetFile.absolutePath)
+                            call.resolve(res)
+                        } catch (ex: Exception) {
+                            call.reject("Unable to open Android PackageInstaller: ${ex.localizedMessage}", ex)
+                        }
+                    }
+                } else {
+                    context.startActivity(installIntent)
+                    val res = JSObject()
+                    res.put("started", true)
+                    res.put("needsInstallPermission", false)
+                    res.put("filePath", targetFile.absolutePath)
+                    call.resolve(res)
+                }
+            } catch (ex: Exception) {
+                runCatching {
+                    if (apkFile != null && apkFile.exists()) {
+                        apkFile.delete()
+                    }
+                }
+                call.reject("APK download/install failed: ${ex.localizedMessage}", ex)
+            } finally {
+                runCatching { connection?.disconnect() }
+            }
+        }.start()
     }
 
     @PluginMethod

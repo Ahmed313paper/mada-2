@@ -45,19 +45,24 @@ import { getTranslations } from '../utils/i18n';
 import { formatBytes } from '../utils/mediaLogic';
 import { listAllScannedFolders } from '../utils/libraryFilters';
 import {
-  MADA_OFFICIAL_URL,
   MADA_PACKAGE_ID,
-  MADA_SEMVER,
   MIRVA_ECOSYSTEM_URL,
   computeLocalLibraryStats,
 } from '../utils/settingsBackup';
+import {
+  APP_CURRENT_VERSION,
+  MADA_PUBLIC_URL,
+  MadaUpdateInfo,
+  checkForMadaUpdate,
+} from '../utils/appUpdater';
+import {
+  ApkDownloadProgressEvent,
+  downloadAndInstallNativeApk,
+  subscribeApkDownloadProgress,
+} from '../native/mediaScanner';
 import { TrashedMediaItem, computeTrashStats } from '../utils/trashStorage';
 import { RecycleBinView } from './RecycleBinModal';
-import {
-  NativeReleaseCheckState,
-  SmartDownloadModal,
-  checkLatestNativeApkRelease,
-} from './SmartDownloadModal';
+import { SmartDownloadModal } from './SmartDownloadModal';
 import { AboutMadaModal, QrShareModal } from './SettingsModals';
 
 export type SettingsSubPage =
@@ -80,6 +85,8 @@ interface SettingsTabProps {
   activeSubPage: SettingsSubPage;
   activeSheet: SettingsSheetKind;
   allFilesAccessGranted?: boolean;
+  updateInfo?: MadaUpdateInfo | null;
+  onCheckForUpdate?: () => Promise<MadaUpdateInfo>;
   onRequestAllFilesAccess?: () => Promise<boolean> | void;
   onRefreshAllFilesAccess?: () => Promise<void> | void;
   onSelectSubPage: (page: SettingsSubPage) => void;
@@ -110,6 +117,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
     activeSubPage,
     activeSheet,
     allFilesAccessGranted = true,
+    updateInfo: externalUpdateInfo,
+    onCheckForUpdate,
     onRequestAllFilesAccess,
     onRefreshAllFilesAccess,
     onSelectSubPage,
@@ -130,13 +139,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
 
     const [rescanStatus, setRescanStatus] = useState<'idle' | 'scanning' | number>('idle');
     const [swStatus, setSwStatus] = useState<'idle' | 'updating' | 'done'>('idle');
-    const [nativeReleaseState, setNativeReleaseState] = useState<NativeReleaseCheckState>({
-      status: 'idle',
-    });
+    const [checkingNativeUpdate, setCheckingNativeUpdate] = useState(false);
+    const [localUpdateInfo, setLocalUpdateInfo] = useState<MadaUpdateInfo | null>(null);
+    const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgressEvent | null>(null);
+    const [isDownloadingApk, setIsDownloadingApk] = useState(false);
+    const [installNotice, setInstallNotice] = useState<{ kind: 'info' | 'warn'; msg: string } | null>(
+      null
+    );
     const [folderFilterExpanded, setFolderFilterExpanded] = useState(false);
     const [backupStatus, setBackupStatus] = useState<{ ok: boolean; msg: string } | null>(null);
     const backupFileInputRef = useRef<HTMLInputElement | null>(null);
     const isNativeApk = Capacitor.isNativePlatform();
+    const activeUpdateInfo = localUpdateInfo ?? externalUpdateInfo ?? null;
+
+    useEffect(() => {
+      if (!isNativeApk || activeSubPage !== 'about') return;
+      return subscribeApkDownloadProgress((evt) => {
+        setDownloadProgress(evt);
+      });
+    }, [isNativeApk, activeSubPage]);
 
     useEffect(() => {
       if (activeSubPage !== 'data' || !onRefreshAllFilesAccess) return;
@@ -173,9 +194,43 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
     };
 
     const handleCheckNativeRelease = async () => {
-      setNativeReleaseState({ status: 'checking' });
-      const res = await checkLatestNativeApkRelease();
-      setNativeReleaseState(res);
+      setCheckingNativeUpdate(true);
+      setInstallNotice(null);
+      try {
+        const res = onCheckForUpdate ? await onCheckForUpdate() : await checkForMadaUpdate();
+        setLocalUpdateInfo(res);
+      } finally {
+        setCheckingNativeUpdate(false);
+      }
+    };
+
+    const handleDownloadAndInstallApk = async () => {
+      const apkUrl = activeUpdateInfo?.apkDownloadUrl;
+      if (!apkUrl || isDownloadingApk) return;
+      setIsDownloadingApk(true);
+      setInstallNotice(null);
+      setDownloadProgress({ progress: 0, downloadedBytes: 0, totalBytes: 0 });
+      try {
+        const res = await downloadAndInstallNativeApk(apkUrl, activeUpdateInfo.latestVersion);
+        if (res.needsInstallPermission) {
+          setInstallNotice({
+            kind: 'warn',
+            msg: t.settings.downloadCenter.installPermissionPrompt,
+          });
+        } else if (res.started) {
+          setInstallNotice({
+            kind: 'info',
+            msg: t.settings.downloadCenter.installerLaunchedMsg,
+          });
+        } else {
+          setInstallNotice({
+            kind: 'warn',
+            msg: res.error || t.settings.downloadCenter.nativeOfflineError,
+          });
+        }
+      } finally {
+        setIsDownloadingApk(false);
+      }
     };
 
     const handleCheckUpdateNow = async () => {
@@ -948,7 +1003,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                       </span>
                       <p className="text-sm font-bold text-[var(--mada-text)] truncate">
                         {t.settings.heroTitle} ·{' '}
-                        <span className="font-mono-num text-emerald-500">v{MADA_SEMVER}</span>
+                        <span className="font-mono-num text-emerald-500">v{APP_CURRENT_VERSION}</span>
                       </p>
                     </div>
                   </div>
@@ -987,39 +1042,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                 </div>
               </div>
 
-              {/* 2. Smart GitHub Releases Update Check */}
+              {/* 2. Smart Ahmed313paper/project Update Check & In-App APK Downloader */}
               <div className="mada-card rounded-2xl p-4 space-y-3">
-                <button
-                  type="button"
-                  data-testid="row-check-update-now"
-                  disabled={nativeReleaseState.status === 'checking'}
-                  onClick={handleCheckNativeRelease}
-                  className="w-full min-h-[48px] px-4 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/25 transition-colors"
-                >
-                  <RefreshCw
-                    className={`w-4 h-4 ${
-                      nativeReleaseState.status === 'checking' ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>
-                    {nativeReleaseState.status === 'checking'
-                      ? t.settings.downloadCenter.checkingUpdates
-                      : t.settings.downloadCenter.checkUpdatesBtn}
-                  </span>
-                </button>
-
-                {nativeReleaseState.status === 'up_to_date' && (
-                  <div
-                    role="status"
-                    data-testid="native-update-up-to-date"
-                    className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-500"
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{t.settings.downloadCenter.nativeUpToDateMessage}</span>
-                  </div>
-                )}
-
-                {nativeReleaseState.status === 'update_available' && (
+                {activeUpdateInfo?.hasUpdate ? (
                   <div
                     role="status"
                     data-testid="native-update-available"
@@ -1028,32 +1053,87 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm font-bold text-emerald-400">
                         {t.settings.downloadCenter.nativeUpdateAvailableTitle(
-                          nativeReleaseState.tagName
+                          `v${activeUpdateInfo.latestVersion}`
                         )}
                       </p>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono-num text-[11px] font-bold">
-                        {nativeReleaseState.tagName}
+                      <span className="px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 font-mono-num text-[11px] font-bold">
+                        v{activeUpdateInfo.latestVersion}
                       </span>
                     </div>
-                    {nativeReleaseState.notes && (
+                    {activeUpdateInfo.releaseNotes && (
                       <p className="text-xs text-[var(--mada-muted)] leading-relaxed whitespace-pre-line line-clamp-4">
-                        {nativeReleaseState.notes}
+                        {activeUpdateInfo.releaseNotes}
                       </p>
                     )}
-                    <a
-                      href={nativeReleaseState.downloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="btn-download-new-apk"
-                      className="w-full min-h-[46px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span>{t.settings.downloadCenter.nativeUpdateCta}</span>
-                    </a>
-                  </div>
-                )}
 
-                {nativeReleaseState.status === 'error' && (
+                    {isDownloadingApk && downloadProgress && (
+                      <div data-testid="native-apk-download-progress" className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-400 tabular-nums">
+                          <span>
+                            {t.settings.downloadCenter.downloadingApk(downloadProgress.progress)}
+                          </span>
+                          {downloadProgress.totalBytes > 0 && (
+                            <span dir="ltr">
+                              {formatBytes(downloadProgress.downloadedBytes, language)} /{' '}
+                              {formatBytes(downloadProgress.totalBytes, language)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-black/30 overflow-hidden">
+                          <div
+                            className="h-full bg-[#10B981] rounded-full transition-[width] duration-150"
+                            style={{ width: `${downloadProgress.progress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {activeUpdateInfo.apkDownloadUrl ? (
+                      <button
+                        type="button"
+                        disabled={isDownloadingApk}
+                        data-testid="btn-download-new-apk"
+                        onClick={handleDownloadAndInstallApk}
+                        className="w-full min-h-[48px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/25 transition-colors"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>
+                          {isDownloadingApk && downloadProgress
+                            ? t.settings.downloadCenter.downloadingApk(downloadProgress.progress)
+                            : t.settings.downloadCenter.installUpdateNowBtn(
+                                activeUpdateInfo.latestVersion
+                              )}
+                        </span>
+                      </button>
+                    ) : (
+                      <a
+                        href={activeUpdateInfo.releaseHtmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="btn-download-new-apk"
+                        className="w-full min-h-[48px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>
+                          {t.settings.downloadCenter.installUpdateNowBtn(
+                            activeUpdateInfo.latestVersion
+                          )}
+                        </span>
+                      </a>
+                    )}
+                  </div>
+                ) : activeUpdateInfo && !activeUpdateInfo.error ? (
+                  <div
+                    role="status"
+                    data-testid="native-update-up-to-date"
+                    className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-500"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t.settings.downloadCenter.nativeUpToDateMessage}</span>
+                  </div>
+                ) : null}
+
+                {activeUpdateInfo?.error && (
                   <div
                     role="status"
                     className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-amber-400"
@@ -1062,12 +1142,49 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                     <span>{t.settings.downloadCenter.nativeOfflineError}</span>
                   </div>
                 )}
+
+                {installNotice && (
+                  <div
+                    role="status"
+                    className={`rounded-2xl border p-3.5 flex items-center gap-2.5 text-xs font-semibold ${
+                      installNotice.kind === 'info'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-500'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-400'
+                    }`}
+                  >
+                    {installNotice.kind === 'info' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{installNotice.msg}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="row-check-update-now"
+                  disabled={checkingNativeUpdate || isDownloadingApk}
+                  onClick={handleCheckNativeRelease}
+                  className="w-full min-h-[46px] px-4 rounded-2xl mada-elevated hover:border-emerald-500/45 disabled:opacity-60 text-[var(--mada-text)] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 text-emerald-500 ${
+                      checkingNativeUpdate ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {checkingNativeUpdate
+                      ? t.settings.downloadCenter.checkingUpdates
+                      : t.settings.downloadCenter.checkUpdatesBtn}
+                  </span>
+                </button>
               </div>
 
               {/* 3. Quick Links & Share QR Card */}
               <div className="mada-card rounded-2xl overflow-hidden divide-y divide-[var(--mada-border)]">
                 <a
-                  href={MADA_OFFICIAL_URL}
+                  href={MADA_PUBLIC_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="link-official-web"
@@ -1082,7 +1199,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                         {t.settings.downloadCenter.officialWebLink}
                       </p>
                       <p className="text-[11px] font-mono-num text-[var(--mada-muted)] truncate" dir="ltr">
-                        {MADA_OFFICIAL_URL}
+                        {MADA_PUBLIC_URL}
                       </p>
                     </div>
                   </div>
@@ -1148,7 +1265,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-xs font-mono-num text-[var(--mada-muted)]">
-                      v{MADA_SEMVER}
+                      v{APP_CURRENT_VERSION}
                     </span>
                     <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
                   </div>
@@ -1295,7 +1412,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">v2.4</span>
+                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">
+                      v{APP_CURRENT_VERSION}
+                    </span>
                     <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
                   </div>
                 </button>
@@ -1320,6 +1439,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
             open={activeSheet === 'download_center'}
             onClose={() => onSetActiveSheet(null)}
             language={language}
+            updateInfo={activeUpdateInfo}
+            onCheckForUpdate={onCheckForUpdate}
           />
           <QrShareModal
             open={activeSheet === 'qr'}
@@ -1370,6 +1491,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
       subtitle: string;
       badge?: string;
       badgeAccent?: boolean;
+      updateDot?: boolean;
+      updatePill?: string;
     }> = [
       {
         id: 'playback',
@@ -1407,6 +1530,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
         icon: <Info className="w-5 h-5" />,
         title: t.settings.categories.about,
         subtitle: t.settings.categories.aboutSub,
+        updateDot: Boolean(activeUpdateInfo?.hasUpdate),
+        updatePill: activeUpdateInfo?.hasUpdate
+          ? t.settings.downloadCenter.updateBadgeLabel(activeUpdateInfo.latestVersion)
+          : undefined,
       },
     ];
 
@@ -1469,14 +1596,29 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
               className="w-full mada-card rounded-2xl p-4 flex items-center justify-between gap-3 text-start hover:border-emerald-500/45 active:scale-[0.99] transition-all"
             >
               <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                <span className="w-11 h-11 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/25 text-[#10B981] flex items-center justify-center shrink-0">
+                <span className="relative w-11 h-11 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/25 text-[#10B981] flex items-center justify-center shrink-0">
                   {cat.icon}
+                  {cat.updateDot && (
+                    <span
+                      data-testid="settings-about-update-dot"
+                      className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-[var(--mada-surface)]"
+                      aria-hidden="true"
+                    />
+                  )}
                 </span>
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm sm:text-[15px] font-bold text-[var(--mada-text)] truncate">
                       {cat.title}
                     </h3>
+                    {cat.updatePill && (
+                      <span
+                        data-testid="settings-about-update-pill"
+                        className="px-2 py-0.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-400 text-[10px] font-bold tabular-nums whitespace-nowrap"
+                      >
+                        {cat.updatePill}
+                      </span>
+                    )}
                     {cat.badge && (
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums whitespace-nowrap ${

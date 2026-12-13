@@ -34,11 +34,21 @@ jobs:
         run: |
           npx tsx -e "import cfg from './capacitor.config.ts'; import fs from 'fs'; fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2));"
           mv capacitor.config.ts capacitor.config.ts.bak
-          if [ ! -d "android" ]; then
+          if [ ! -f "android/build.gradle" ]; then
+            if [ -f "android/app/mirva-signing.jks" ]; then
+              cp android/app/mirva-signing.jks /tmp/mirva-signing.jks
+            fi
+            rm -rf android
             npx cap add android
+            if [ -f "/tmp/mirva-signing.jks" ]; then
+              mkdir -p android/app
+              cp /tmp/mirva-signing.jks android/app/mirva-signing.jks
+              rm -f /tmp/mirva-signing.jks
+            fi
           fi
+          keytool -list -keystore android/app/mirva-signing.jks -storepass "${MIRVA_KEYSTORE_PASSWORD:-mirva2026release}" | head -n 10
 
-      - name: Enable Kotlin support, MediaSession dependency, and v2.4 versioning in Android Gradle
+      - name: Enable Kotlin support, Media3 ExoPlayer, persistent signing, and v2.5.0 versioning in Android Gradle
         run: |
           python3 - <<'PY'
           import re
@@ -64,11 +74,44 @@ jobs:
                   "apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",
                   1,
               )
-          app_src = re.sub(r"versionCode\s+\d+", "versionCode 24", app_src, count=1)
-          app_src = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.4"', app_src, count=1)
+          app_src = re.sub(r"versionCode\s+\d+", "versionCode 250", app_src, count=1)
+          app_src = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.5.0"', app_src, count=1)
+          if "signingConfigs {" not in app_src:
+              signing_block = (
+                  "    signingConfigs {\n"
+                  "        mirvaRelease {\n"
+                  '            storeFile file("mirva-signing.jks")\n'
+                  '            storePassword System.getenv("MIRVA_KEYSTORE_PASSWORD") ?: "mirva2026release"\n'
+                  '            keyAlias "mirva"\n'
+                  '            keyPassword System.getenv("MIRVA_KEY_PASSWORD") ?: "mirva2026release"\n'
+                  "        }\n"
+                  "    }\n"
+              )
+              app_src = app_src.replace("    buildTypes {", signing_block + "    buildTypes {", 1)
+          if "signingConfig signingConfigs.mirvaRelease" not in app_src:
+              if re.search(r"buildTypes\s*\{[\s\S]*?debug\s*\{", app_src):
+                  app_src = re.sub(
+                      r"(debug\s*\{)",
+                      lambda m: m.group(1) + "\n            signingConfig signingConfigs.mirvaRelease",
+                      app_src,
+                      count=1,
+                  )
+              else:
+                  app_src = app_src.replace(
+                      "    buildTypes {",
+                      "    buildTypes {\n        debug {\n            signingConfig signingConfigs.mirvaRelease\n        }",
+                      1,
+                  )
+              if re.search(r"buildTypes\s*\{[\s\S]*?release\s*\{", app_src):
+                  app_src = re.sub(
+                      r"(release\s*\{)",
+                      lambda m: m.group(1) + "\n            signingConfig signingConfigs.mirvaRelease",
+                      app_src,
+                      count=1,
+                  )
           if "kotlinOptions" not in app_src:
               app_src = app_src.replace(
-                  "    buildTypes {",
+                  "    signingConfigs {",
                   "    compileOptions {\n"
                   "        sourceCompatibility JavaVersion.VERSION_17\n"
                   "        targetCompatibility JavaVersion.VERSION_17\n"
@@ -76,7 +119,7 @@ jobs:
                   "    kotlinOptions {\n"
                   "        jvmTarget = '17'\n"
                   "    }\n"
-                  "    buildTypes {",
+                  "    signingConfigs {",
                   1,
               )
           if "kotlin-stdlib" not in app_src:
@@ -99,7 +142,7 @@ jobs:
               )
           with open(app_gradle, "w", encoding="utf-8") as fh:
               fh.write(app_src)
-          print("Configured Kotlin 1.9.25, Java 17, Media3 ExoPlayer 1.4.1, androidx.media:media:1.7.0, and version 2.4 (code 24)")
+          print("Configured Kotlin 1.9.25, Java 17, Media3 ExoPlayer 1.4.1, persistent mirvaRelease signing, and v2.5.0 (code 250)")
           PY
 
       - name: Copy MadaMediaStorePlugin & MadaAudioService and register in MainActivity
@@ -393,6 +436,7 @@ jobs:
               ("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", None, None),
               ("android.permission.POST_NOTIFICATIONS", None, None),
               ("android.permission.VIBRATE", None, None),
+              ("android.permission.REQUEST_INSTALL_PACKAGES", None, None),
           ]
 
           name_attr = f"{{{ANDROID_NS}}}name"
@@ -481,9 +525,43 @@ jobs:
                   service_elem.set(f"{{{ANDROID_NS}}}exported", "false")
                   service_elem.set(f"{{{ANDROID_NS}}}foregroundServiceType", "mediaPlayback")
 
+              # Ensure FileProvider is declared for in-app APK PackageInstaller updates
+              file_provider = None
+              for prov in app_elem.findall("provider"):
+                  if prov.attrib.get(name_attr) == "androidx.core.content.FileProvider":
+                      file_provider = prov
+                      break
+              if file_provider is None:
+                  file_provider = ET.SubElement(app_elem, "provider")
+                  file_provider.set(name_attr, "androidx.core.content.FileProvider")
+              file_provider.set(f"{{{ANDROID_NS}}}authorities", "${applicationId}.fileprovider")
+              file_provider.set(f"{{{ANDROID_NS}}}exported", "false")
+              file_provider.set(f"{{{ANDROID_NS}}}grantUriPermissions", "true")
+              has_fp_meta = any(
+                  m.attrib.get(name_attr) == "android.support.FILE_PROVIDER_PATHS"
+                  for m in file_provider.findall("meta-data")
+              )
+              if not has_fp_meta:
+                  fp_meta = ET.SubElement(file_provider, "meta-data")
+                  fp_meta.set(name_attr, "android.support.FILE_PROVIDER_PATHS")
+                  fp_meta.set(f"{{{ANDROID_NS}}}resource", "@xml/file_paths")
+
+          import os
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          with open("android/app/src/main/res/xml/file_paths.xml", "w", encoding="utf-8") as fp_fh:
+              fp_fh.write(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <external-path name="my_images" path="." />\n'
+                  '    <cache-path name="my_cache_images" path="." />\n'
+                  '    <external-cache-path name="apk_updates" path="updates/" />\n'
+                  '    <cache-path name="internal_updates" path="updates/" />\n'
+                  '</paths>\n'
+              )
+
           ET.indent(tree, space="    ")
           tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-          print("Updated AndroidManifest.xml permissions, Default App intent-filters, and MadaAudioService cleanly")
+          print("Updated AndroidManifest.xml permissions, Default App intent-filters, FileProvider, and MadaAudioService cleanly")
           PY
 
       - name: Generate MADA launcher icons from public/icon-512.png
