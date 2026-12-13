@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Database,
   Download,
+  ExternalLink,
   EyeOff,
   FastForward,
   FileJson,
@@ -15,6 +20,7 @@ import {
   HardDrive,
   Headphones,
   Info,
+  Package,
   Palette,
   PlayCircle,
   QrCode,
@@ -22,6 +28,7 @@ import {
   ShieldCheck,
   Sliders,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -37,10 +44,20 @@ import {
 import { getTranslations } from '../utils/i18n';
 import { formatBytes } from '../utils/mediaLogic';
 import { listAllScannedFolders } from '../utils/libraryFilters';
-import { computeLocalLibraryStats } from '../utils/settingsBackup';
+import {
+  MADA_OFFICIAL_URL,
+  MADA_PACKAGE_ID,
+  MADA_SEMVER,
+  MIRVA_ECOSYSTEM_URL,
+  computeLocalLibraryStats,
+} from '../utils/settingsBackup';
 import { TrashedMediaItem, computeTrashStats } from '../utils/trashStorage';
 import { RecycleBinView } from './RecycleBinModal';
-import { SmartDownloadModal } from './SmartDownloadModal';
+import {
+  NativeReleaseCheckState,
+  SmartDownloadModal,
+  checkLatestNativeApkRelease,
+} from './SmartDownloadModal';
 import { AboutMadaModal, QrShareModal } from './SettingsModals';
 
 export type SettingsSubPage =
@@ -113,9 +130,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
 
     const [rescanStatus, setRescanStatus] = useState<'idle' | 'scanning' | number>('idle');
     const [swStatus, setSwStatus] = useState<'idle' | 'updating' | 'done'>('idle');
+    const [nativeReleaseState, setNativeReleaseState] = useState<NativeReleaseCheckState>({
+      status: 'idle',
+    });
     const [folderFilterExpanded, setFolderFilterExpanded] = useState(false);
     const [backupStatus, setBackupStatus] = useState<{ ok: boolean; msg: string } | null>(null);
     const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+    const isNativeApk = Capacitor.isNativePlatform();
 
     useEffect(() => {
       if (activeSubPage !== 'data' || !onRefreshAllFilesAccess) return;
@@ -149,6 +170,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
       } catch {
         setRescanStatus('idle');
       }
+    };
+
+    const handleCheckNativeRelease = async () => {
+      setNativeReleaseState({ status: 'checking' });
+      const res = await checkLatestNativeApkRelease();
+      setNativeReleaseState(res);
     };
 
     const handleCheckUpdateNow = async () => {
@@ -895,132 +922,386 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(
         <section
           key="settings-subpage-about"
           data-testid="settings-subpage-about"
-          className="space-y-4 max-w-3xl mx-auto mada-subpage-enter pb-8"
+          className="space-y-4 max-w-3xl mx-auto mada-subpage-enter pt-2 pb-10"
           aria-label={t.settings.categories.about}
         >
-          {/* App Version Identity Card */}
-          <div className="mada-card rounded-2xl p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-2xl overflow-hidden shrink-0 border border-white/15 bg-[#059669]">
-                <img
-                  src="/icon-512.png"
-                  alt="MADA"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-xs font-semibold text-[var(--mada-muted)]">
-                  {t.settings.categories.appVersionLabel}
-                </p>
-                <p className="text-sm font-bold text-[var(--mada-text)] truncate">
-                  {t.settings.heroTitle} ·{' '}
-                  <span className="font-mono-num text-emerald-500">
-                    {t.settings.versionBadge}
-                  </span>
-                </p>
-                <p className="text-[11px] text-emerald-500 font-semibold">
-                  {t.settings.footerMirvaSignature}
-                </p>
-              </div>
-            </div>
-            <div className="w-10 h-10 rounded-xl overflow-hidden border border-emerald-500/30 bg-black shrink-0">
-              <img
-                src="/assets/aistudio/1796995628303_37b11017.jpg"
-                alt="MIRVA"
-                className="w-full h-full object-cover"
-              />
-            </div>
-          </div>
+          {isNativeApk ? (
+            <>
+              {/* 1. Native Capacitor APK Status Card */}
+              <div
+                data-testid="native-about-status-card"
+                className="mada-card rounded-2xl p-4 space-y-3.5 border border-emerald-500/25"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-2xl overflow-hidden shrink-0 border border-white/15 bg-[#059669]">
+                      <img
+                        src="/icon-512.png"
+                        alt="MADA"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-500 text-[10.5px] font-bold">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>{t.settings.downloadCenter.nativeBadge}</span>
+                      </span>
+                      <p className="text-sm font-bold text-[var(--mada-text)] truncate">
+                        {t.settings.heroTitle} ·{' '}
+                        <span className="font-mono-num text-emerald-500">v{MADA_SEMVER}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="w-10 h-10 rounded-xl overflow-hidden border border-emerald-500/30 bg-black shrink-0">
+                    <img
+                      src="/assets/aistudio/1796995628303_37b11017.jpg"
+                      alt="MIRVA"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                </div>
 
-          {/* Updates, QR Share & About Rows */}
-          <div className="mada-card rounded-2xl overflow-hidden divide-y divide-[var(--mada-border)]">
-            <button
-              type="button"
-              data-testid="row-device-apps-updates"
-              onClick={() => onSetActiveSheet('download_center')}
-              className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-4 h-4" />
-                </span>
-                <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
-                  {t.settings.rows.deviceAppsUpdates}
-                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="mada-elevated rounded-xl px-3 py-2.5 flex items-center gap-2 min-w-0">
+                    <Package className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-[var(--mada-muted)]">
+                        {t.settings.downloadCenter.nativePackageLabel}
+                      </p>
+                      <p className="font-mono-num font-semibold text-[var(--mada-text)] truncate" dir="ltr">
+                        {MADA_PACKAGE_ID}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mada-elevated rounded-xl px-3 py-2.5 flex items-center gap-2 min-w-0">
+                    <Cpu className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[10px] text-[var(--mada-muted)]">
+                        {t.settings.downloadCenter.nativeEngineLabel}
+                      </p>
+                      <p className="font-semibold text-[var(--mada-text)] truncate" dir="ltr">
+                        {t.settings.downloadCenter.nativeEngineValue}
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs font-mono-num font-semibold text-emerald-500">
-                  {t.settings.versionBadge}
-                </span>
-                <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
-              </div>
-            </button>
 
-            <button
-              type="button"
-              data-testid="row-check-update-now"
-              onClick={handleCheckUpdateNow}
-              className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+              {/* 2. Smart GitHub Releases Update Check */}
+              <div className="mada-card rounded-2xl p-4 space-y-3">
+                <button
+                  type="button"
+                  data-testid="row-check-update-now"
+                  disabled={nativeReleaseState.status === 'checking'}
+                  onClick={handleCheckNativeRelease}
+                  className="w-full min-h-[48px] px-4 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/25 transition-colors"
+                >
                   <RefreshCw
-                    className={`w-4 h-4 ${swStatus === 'updating' ? 'animate-spin' : ''}`}
+                    className={`w-4 h-4 ${
+                      nativeReleaseState.status === 'checking' ? 'animate-spin' : ''
+                    }`}
                   />
-                </span>
-                <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
-                  {t.settings.rows.checkUpdateNow}
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-[var(--mada-muted)] shrink-0">
-                {swStatus === 'updating'
-                  ? t.settings.values.updatingSw
-                  : swStatus === 'done'
-                    ? t.settings.values.updatedSw
-                    : t.settings.rows.checkUpdateAction}
-              </span>
-            </button>
+                  <span>
+                    {nativeReleaseState.status === 'checking'
+                      ? t.settings.downloadCenter.checkingUpdates
+                      : t.settings.downloadCenter.checkUpdatesBtn}
+                  </span>
+                </button>
 
-            <button
-              type="button"
-              data-testid="row-share-qr"
-              onClick={() => onSetActiveSheet('qr')}
-              className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                  <QrCode className="w-4 h-4" />
-                </span>
-                <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
-                  {t.settings.rows.shareAppQr}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs font-mono-num text-[var(--mada-muted)]">QR</span>
-                <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
-              </div>
-            </button>
+                {nativeReleaseState.status === 'up_to_date' && (
+                  <div
+                    role="status"
+                    data-testid="native-update-up-to-date"
+                    className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-emerald-500"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t.settings.downloadCenter.nativeUpToDateMessage}</span>
+                  </div>
+                )}
 
-            <button
-              type="button"
-              data-testid="row-about-app"
-              onClick={() => onSetActiveSheet('about')}
-              className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                  <Info className="w-4 h-4" />
-                </span>
-                <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
-                  {t.settings.rows.aboutApp}
-                </p>
+                {nativeReleaseState.status === 'update_available' && (
+                  <div
+                    role="status"
+                    data-testid="native-update-available"
+                    className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-emerald-400">
+                        {t.settings.downloadCenter.nativeUpdateAvailableTitle(
+                          nativeReleaseState.tagName
+                        )}
+                      </p>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-mono-num text-[11px] font-bold">
+                        {nativeReleaseState.tagName}
+                      </span>
+                    </div>
+                    {nativeReleaseState.notes && (
+                      <p className="text-xs text-[var(--mada-muted)] leading-relaxed whitespace-pre-line line-clamp-4">
+                        {nativeReleaseState.notes}
+                      </p>
+                    )}
+                    <a
+                      href={nativeReleaseState.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="btn-download-new-apk"
+                      className="w-full min-h-[46px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>{t.settings.downloadCenter.nativeUpdateCta}</span>
+                    </a>
+                  </div>
+                )}
+
+                {nativeReleaseState.status === 'error' && (
+                  <div
+                    role="status"
+                    className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-center gap-2.5 text-xs font-semibold text-amber-400"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{t.settings.downloadCenter.nativeOfflineError}</span>
+                  </div>
+                )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-xs font-mono-num text-[var(--mada-muted)]">v2.4</span>
-                <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+
+              {/* 3. Quick Links & Share QR Card */}
+              <div className="mada-card rounded-2xl overflow-hidden divide-y divide-[var(--mada-border)]">
+                <a
+                  href={MADA_OFFICIAL_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="link-official-web"
+                  className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Globe className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                        {t.settings.downloadCenter.officialWebLink}
+                      </p>
+                      <p className="text-[11px] font-mono-num text-[var(--mada-muted)] truncate" dir="ltr">
+                        {MADA_OFFICIAL_URL}
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-[var(--mada-muted)] shrink-0" />
+                </a>
+
+                <a
+                  href={MIRVA_ECOSYSTEM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="link-mirva-portal"
+                  className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                        {t.settings.downloadCenter.mirvaPortalLink}
+                      </p>
+                      <p className="text-[11px] font-mono-num text-[var(--mada-muted)] truncate" dir="ltr">
+                        {MIRVA_ECOSYSTEM_URL}
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-[var(--mada-muted)] shrink-0" />
+                </a>
+
+                <button
+                  type="button"
+                  data-testid="row-share-qr"
+                  onClick={() => onSetActiveSheet('qr')}
+                  className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <QrCode className="w-4 h-4" />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.shareAppQr}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">QR</span>
+                    <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="row-about-app"
+                  onClick={() => onSetActiveSheet('about')}
+                  className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Info className="w-4 h-4" />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.aboutApp}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">
+                      v{MADA_SEMVER}
+                    </span>
+                    <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+                  </div>
+                </button>
               </div>
-            </button>
-          </div>
+
+              {/* 4. Changelog */}
+              <div className="mada-card rounded-2xl p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <h3 className="text-sm font-bold text-[var(--mada-text)]">
+                    {t.settings.downloadCenter.whatsNewTitle}
+                  </h3>
+                </div>
+                <ul className="space-y-2">
+                  {t.settings.downloadCenter.whatsNewItems.map((bullet, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2.5 text-xs text-[var(--mada-muted)] leading-relaxed"
+                    >
+                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                      <span>{bullet}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Web / PWA / PWABuilder About & Updates UI (Preserved) */}
+              <div className="mada-card rounded-2xl p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl overflow-hidden shrink-0 border border-white/15 bg-[#059669]">
+                    <img
+                      src="/icon-512.png"
+                      alt="MADA"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-[var(--mada-muted)]">
+                      {t.settings.categories.appVersionLabel}
+                    </p>
+                    <p className="text-sm font-bold text-[var(--mada-text)] truncate">
+                      {t.settings.heroTitle} ·{' '}
+                      <span className="font-mono-num text-emerald-500">
+                        {t.settings.versionBadge}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-emerald-500 font-semibold">
+                      {t.settings.footerMirvaSignature}
+                    </p>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl overflow-hidden border border-emerald-500/30 bg-black shrink-0">
+                  <img
+                    src="/assets/aistudio/1796995628303_37b11017.jpg"
+                    alt="MIRVA"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              </div>
+
+              <div className="mada-card rounded-2xl overflow-hidden divide-y divide-[var(--mada-border)]">
+                <button
+                  type="button"
+                  data-testid="row-device-apps-updates"
+                  onClick={() => onSetActiveSheet('download_center')}
+                  className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Smartphone className="w-4 h-4" />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.deviceAppsUpdates}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-num font-semibold text-emerald-500">
+                      {t.settings.versionBadge}
+                    </span>
+                    <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="row-check-update-now"
+                  onClick={handleCheckUpdateNow}
+                  className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <RefreshCw
+                        className={`w-4 h-4 ${swStatus === 'updating' ? 'animate-spin' : ''}`}
+                      />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.checkUpdateNow}
+                    </p>
+                  </div>
+                  <span className="text-xs font-semibold text-[var(--mada-muted)] shrink-0">
+                    {swStatus === 'updating'
+                      ? t.settings.values.updatingSw
+                      : swStatus === 'done'
+                        ? t.settings.values.updatedSw
+                        : t.settings.rows.checkUpdateAction}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="row-share-qr"
+                  onClick={() => onSetActiveSheet('qr')}
+                  className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <QrCode className="w-4 h-4" />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.shareAppQr}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">QR</span>
+                    <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="row-about-app"
+                  onClick={() => onSetActiveSheet('about')}
+                  className="w-full min-h-[58px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/[0.06] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <Info className="w-4 h-4" />
+                    </span>
+                    <p className="text-sm font-semibold text-[var(--mada-text)] truncate">
+                      {t.settings.rows.aboutApp}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-mono-num text-[var(--mada-muted)]">v2.4</span>
+                    <ChevronIcon className="w-4 h-4 text-[var(--mada-muted)]" />
+                  </div>
+                </button>
+              </div>
+            </>
+          )}
 
           {/* Ecosystem Footer */}
           <footer

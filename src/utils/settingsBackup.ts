@@ -16,7 +16,33 @@ export type DevicePlatform = 'Android' | 'iOS' | 'Desktop';
 
 export const MADA_APP_VERSION = 'v2.4';
 export const MADA_SEMVER = '2.4.0';
-export const MADA_APK_RELEASE_URL = 'https://github.com/Ahmed313paper/project/releases/download/v12222/mada.apk';
+export const MADA_PACKAGE_ID = 'com.mirva.mada';
+export const MADA_OFFICIAL_URL = 'https://mada-six.vercel.app/';
+export const MIRVA_ECOSYSTEM_URL = 'https://mirvax.vercel.app/';
+export const MADA_GITHUB_RELEASES_API =
+  'https://api.github.com/repos/Ahmed313paper/mada-2/releases/latest';
+export const MADA_APK_RELEASE_URL =
+  'https://github.com/Ahmed313paper/project/releases/download/v12222/mada.apk';
+
+/**
+ * Compares a remote release tag (e.g. "v2.5", "v2.4.1", "2.4.0") against the current semver.
+ * Returns true strictly when remoteVersion > currentSemver.
+ */
+export function isRemoteVersionNewer(remoteTag: string, currentSemver: string = MADA_SEMVER): boolean {
+  const parse = (raw: string): [number, number, number] => {
+    const cleaned = raw.trim().replace(/^v/i, '').split('-')[0];
+    const parts = cleaned.split('.').map((p) => {
+      const n = parseInt(p, 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    });
+    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+  };
+  const [rMaj, rMin, rPat] = parse(remoteTag);
+  const [cMaj, cMin, cPat] = parse(currentSemver);
+  if (rMaj !== cMaj) return rMaj > cMaj;
+  if (rMin !== cMin) return rMin > cMin;
+  return rPat > cPat;
+}
 
 export interface MadaBackupPayload {
   schema: 'mada-mirva-backup-v1';

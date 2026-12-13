@@ -48,6 +48,7 @@ import {
   shouldSwallowPointerRelease,
 } from '../utils/longPressSelection';
 import { AudioArtwork } from './AudioArtwork';
+import { triggerSingleHaptic } from '../utils/haptics';
 import { MirvaSheet } from './MirvaSheet';
 import {
   DeleteConfirmModal,
@@ -323,15 +324,7 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
       triggeredKeyRef.current = key;
       longPressGuardRef.current = applyLongPressTrigger(triggeredAt);
       onLongPressSelectionActivated?.(triggeredAt);
-
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(25);
-        } catch {
-          // Ignore unsupported vibration API
-        }
-      }
-
+      triggerSingleHaptic();
       onChangeSelection(addMusicSelectionKey(selectionRef.current, key, mode));
     }, LONG_PRESS_MS);
   };
@@ -434,7 +427,7 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         onTouchEnd={handlePointerRelease}
         onPointerCancel={handlePointerCancel}
         onContextMenu={(e) => handleContextMenu(e, track.id, 'audio')}
-        className={`mada-list-item px-4 py-2.5 flex items-center gap-3 transition-colors ${
+        className={`mada-list-item px-4 py-3 flex items-center gap-3 transition-colors ${
           isSelected
             ? emeraldHaloClass
             : isCurrent
@@ -461,13 +454,13 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
               }
             })
           }
-          className="flex-1 min-w-0 flex items-center gap-3 text-start focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-xl"
+          className="flex-1 min-w-0 flex items-center gap-3.5 text-start focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-xl"
         >
           <AudioArtwork
             artworkUri={track.artworkUri}
             title={track.title}
-            sizeClass="w-12 h-12 rounded-xl"
-            iconClass="w-5 h-5"
+            sizeClass="w-[50px] h-[50px] rounded-xl"
+            iconClass="w-6 h-6"
             isCurrent={isCurrent}
             isPlaying={isCurrent && isPlaying}
           />
@@ -486,7 +479,7 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
           </div>
         </button>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span className="tabular-nums text-xs opacity-60 text-[var(--mada-text)]">
             {formatDuration(track.durationMs)}
           </span>
@@ -503,9 +496,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                 setMenuTrack(track);
               }
             }}
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--mada-muted)] hover:text-[var(--mada-text)] hover:bg-slate-900/5 dark:hover:bg-white/10 transition-colors"
+            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--mada-muted)] hover:text-[var(--mada-text)] hover:bg-slate-900/5 dark:hover:bg-white/10 transition-colors"
           >
-            <MoreVertical className="w-4 h-4" />
+            <MoreVertical className="w-5 h-5" />
           </button>
         </div>
       </div>
@@ -686,8 +679,8 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                     }
                     className="flex-1 min-w-0 flex items-center gap-3 text-start"
                   >
-                    <div className="w-12 h-12 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] shrink-0">
-                      <GroupIcon className={subTab === 'folders' ? 'w-6 h-6' : 'w-5 h-5'} />
+                    <div className="w-[50px] h-[50px] rounded-xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] shrink-0">
+                      <GroupIcon className="w-6 h-6" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <h3 className="text-sm font-semibold text-[var(--mada-text)] truncate">
@@ -770,8 +763,8 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                         }
                         className="flex-1 min-w-0 flex items-center gap-3 text-start"
                       >
-                        <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-[#10B981] flex items-center justify-center shrink-0">
-                          <ListMusic className="w-5 h-5" />
+                        <div className="w-[50px] h-[50px] rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[#10B981] flex items-center justify-center shrink-0">
+                          <ListMusic className="w-6 h-6" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <h3 className="text-sm font-semibold text-[var(--mada-text)] truncate">
@@ -788,9 +781,9 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                           type="button"
                           aria-label={t.music.playAll}
                           onClick={() => onPlayAll(plTracks, false)}
-                          className="w-9 h-9 rounded-full bg-[#059669] hover:bg-[#10B981] text-white flex items-center justify-center shrink-0"
+                          className="w-11 h-11 rounded-full bg-[#059669] hover:bg-[#10B981] text-white flex items-center justify-center shrink-0"
                         >
-                          <Play className="w-4 h-4 fill-white" />
+                          <Play className="w-5 h-5 fill-white" />
                         </button>
                       )}
                     </div>

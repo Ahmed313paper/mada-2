@@ -151,6 +151,7 @@ export interface MadaMediaStorePluginInterface {
   nativeAudioStop?(): Promise<{ stopped: boolean }>;
   updateMusicMediaSession?(options: NativeMusicSessionPayload): Promise<{ active: boolean }>;
   clearMusicMediaSession?(): Promise<{ cleared: boolean }>;
+  vibrateOnce?(): Promise<void>;
   triggerHaptic?(): Promise<void>;
   exitApp?(): Promise<void>;
   addListener?(
@@ -665,14 +666,25 @@ export async function clearNativeMusicMediaSession(): Promise<void> {
   }
 }
 
-export async function triggerNativeHaptic(): Promise<void> {
-  if (isNativeAndroidOrIOS() && typeof MadaMediaStore.triggerHaptic === 'function') {
-    try {
-      await MadaMediaStore.triggerHaptic();
+export async function vibrateOnceNative(): Promise<void> {
+  if (!isNativeAndroidOrIOS()) return;
+  try {
+    if (typeof MadaMediaStore.vibrateOnce === 'function') {
+      await MadaMediaStore.vibrateOnce();
       return;
-    } catch {
-      // Fall through to web navigator.vibrate fallback
     }
+    if (typeof MadaMediaStore.triggerHaptic === 'function') {
+      await MadaMediaStore.triggerHaptic();
+    }
+  } catch {
+    // Never fall back to navigator.vibrate() on native Capacitor (avoids WebView double-buzz)
+  }
+}
+
+export async function triggerNativeHaptic(): Promise<void> {
+  if (isNativeAndroidOrIOS()) {
+    await vibrateOnceNative();
+    return;
   }
 
   try {

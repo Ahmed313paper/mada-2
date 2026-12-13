@@ -56,6 +56,7 @@ import {
 } from './FileManagerModals';
 import { AddToPlaylistModal, PlaylistsManagerModal } from './PlaylistModals';
 import { SmartRightScrollbar } from './SmartRightScrollbar';
+import { triggerSingleHaptic } from '../utils/haptics';
 import { VideoThumbnail } from './VideoThumbnail';
 
 export interface VideoSelectionState {
@@ -263,14 +264,7 @@ export const VideoTab: React.FC<VideoTabProps> = React.memo(({
       triggeredKeyRef.current = key;
       longPressGuardRef.current = applyLongPressTrigger(triggeredAt);
       onLongPressSelectionActivated?.(triggeredAt);
-
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(25);
-        } catch {
-          // Ignore environments blocking vibration API
-        }
-      }
+      triggerSingleHaptic();
 
       const currentSelection = selectionRef.current;
       const next = addItemToSelection(

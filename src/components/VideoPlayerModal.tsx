@@ -91,8 +91,8 @@ import {
   setNativeDeviceVolume,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
-  triggerNativeHaptic,
 } from '../native/mediaScanner';
+import { triggerSingleHaptic } from '../utils/haptics';
 
 const BLACK_POSTER_DATA_URI =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
@@ -1446,7 +1446,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         lastTapRef.current = null;
         if (!hasTriggeredSpeedHapticRef.current) {
           hasTriggeredSpeedHapticRef.current = true;
-          void triggerNativeHaptic();
+          triggerSingleHaptic();
         }
         setIsBoosted(true);
         setControlsVisible(false);
@@ -3585,10 +3585,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </span>
         </div>
 
-        {/* Row 2 — Balanced 3-Zone Bottom Bar */}
-        <div className="flex items-center justify-between gap-3">
-          {/* Left Corner: Smart Screen Lock */}
-          <div className="flex items-center gap-2">
+        {/* Row 2 — Symmetric 3-Column Grid locking Play/Pause to exact 50% horizontal center */}
+        <div
+          data-testid="player-bottom-transport-grid"
+          className="grid grid-cols-[1fr_auto_1fr] items-center w-full gap-2"
+        >
+          {/* Left Cell: Smart Screen Lock */}
+          <div className="flex items-center gap-2 justify-self-start">
             <button
               type="button"
               data-testid="btn-player-lock"
@@ -3606,15 +3609,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </button>
           </div>
 
-          {/* Center Transport: Smart Previous, Play/Pause, Next */}
-          <div className="flex items-center justify-center gap-5">
+          {/* Center Cell: Perfectly Centered Transport Cluster with Generous Spacing */}
+          <div className="flex items-center justify-center gap-8 sm:gap-11 justify-self-center">
             <button
               type="button"
               disabled={!hasPrevInPlaylist && currentTime <= 3}
               data-testid="btn-playlist-prev"
               aria-label={t.player.prevSmart}
               onClick={handleSmartPrevious}
-              className="w-10 h-10 rounded-full hover:bg-white/15 disabled:opacity-30 flex items-center justify-center transition-colors"
+              className="w-11 h-11 rounded-full hover:bg-white/15 active:bg-white/20 disabled:opacity-30 flex items-center justify-center transition-colors"
             >
               <SkipBack className="w-5 h-5 text-white" />
             </button>
@@ -3644,14 +3647,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onSelectPlaylistIndex(playlistQueue.index + 1);
                 }
               }}
-              className="w-10 h-10 rounded-full hover:bg-white/15 disabled:opacity-30 flex items-center justify-center transition-colors"
+              className="w-11 h-11 rounded-full hover:bg-white/15 active:bg-white/20 disabled:opacity-30 flex items-center justify-center transition-colors"
             >
               <SkipForward className="w-5 h-5 text-white" />
             </button>
           </div>
 
-          {/* Right Corner: Aspect Cycle + PiP */}
-          <div className="flex items-center gap-2">
+          {/* Right Cell: Aspect Cycle + PiP */}
+          <div className="flex items-center gap-2 justify-self-end">
             <button
               type="button"
               data-testid="btn-player-aspect"

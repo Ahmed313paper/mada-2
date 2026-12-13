@@ -8,8 +8,10 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { AppLanguage } from '../types/media';
 import { getTranslations } from '../utils/i18n';
+import { MADA_OFFICIAL_URL } from '../utils/settingsBackup';
 import { MirvaSheet } from './MirvaSheet';
 
 interface QrShareModalProps {
@@ -23,10 +25,15 @@ export const QrShareModal: React.FC<QrShareModalProps> = ({ open, onClose, langu
   const [svgMarkup, setSvgMarkup] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
-  const shareUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/`
-      : 'https://mada.mirva.app/';
+  const shareUrl = (() => {
+    if (Capacitor.isNativePlatform()) return MADA_OFFICIAL_URL;
+    if (typeof window === 'undefined') return MADA_OFFICIAL_URL;
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return MADA_OFFICIAL_URL;
+    }
+    return MADA_OFFICIAL_URL;
+  })();
 
   useEffect(() => {
     if (!open) return;

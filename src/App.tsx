@@ -2778,7 +2778,11 @@ export default function App() {
             key={`tab-settings-${settingsSubPage || 'root'}`}
             className="flex-1 min-h-0 w-full overflow-y-auto mada-scroll-container mada-tab-enter"
           >
-            <div className={`w-full max-w-6xl mx-auto px-4 md:px-6 pt-5 ${mainBottomPadding}`}>
+            <div
+              className={`w-full max-w-6xl mx-auto px-4 md:px-6 ${
+                isInSettingsSubPage ? 'pt-6 sm:pt-7' : 'pt-5'
+              } ${mainBottomPadding}`}
+            >
               <SettingsTab
                 theme={theme}
                 language={language}

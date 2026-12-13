@@ -22,6 +22,7 @@ import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -287,6 +288,9 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     private var volumeReceiver: BroadcastReceiver? = null
+
+    @Volatile
+    private var lastVibrateAtMs: Long = 0L
 
     override fun load() {
         super.load()
@@ -1413,23 +1417,42 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun vibrateOnce(call: PluginCall) {
+        performSingleHapticPulse(call)
+    }
+
+    @PluginMethod
     fun triggerHaptic(call: PluginCall) {
+        performSingleHapticPulse(call)
+    }
+
+    private fun performSingleHapticPulse(call: PluginCall) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastVibrateAtMs < 350L) {
+            call.resolve()
+            return
+        }
+        lastVibrateAtMs = now
+
         val targetActivity = activity
         if (targetActivity == null) {
             call.resolve()
             return
         }
         targetActivity.runOnUiThread {
-            // Execute strictly ONE crisp 18ms pulse (no performHapticFeedback double-buzz)
+            // Cancel any pending motor buzz and execute strictly ONE crisp 18ms pulse ("تون")
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                    vm?.defaultVibrator?.vibrate(
+                    val v = vm?.defaultVibrator
+                    v?.cancel()
+                    v?.vibrate(
                         VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE)
                     )
                 } else {
                     @Suppress("DEPRECATION")
                     val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    vibrator?.cancel()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         vibrator?.vibrate(
                             VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE)

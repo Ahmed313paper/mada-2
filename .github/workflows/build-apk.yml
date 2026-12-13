@@ -179,10 +179,15 @@ jobs:
 
               poster_override_kt = (
                   "\n        bridge?.let { capBridge ->\n"
-                  "            capBridge.webView?.webChromeClient = object : BridgeWebChromeClient(capBridge) {\n"
-                  "                override fun getDefaultVideoPoster(): Bitmap {\n"
-                  "                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {\n"
-                  "                        eraseColor(Color.BLACK)\n"
+                  "            capBridge.webView?.let { wv ->\n"
+                  "                wv.isHapticFeedbackEnabled = false\n"
+                  "                wv.isLongClickable = false\n"
+                  "                wv.setOnLongClickListener { true }\n"
+                  "                wv.webChromeClient = object : BridgeWebChromeClient(capBridge) {\n"
+                  "                    override fun getDefaultVideoPoster(): Bitmap {\n"
+                  "                        return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {\n"
+                  "                            eraseColor(Color.BLACK)\n"
+                  "                        }\n"
                   "                    }\n"
                   "                }\n"
                   "            }\n"
@@ -294,6 +299,9 @@ jobs:
 
               poster_override_java = (
                   "\n        if (getBridge() != null && getBridge().getWebView() != null) {\n"
+                  "            getBridge().getWebView().setHapticFeedbackEnabled(false);\n"
+                  "            getBridge().getWebView().setLongClickable(false);\n"
+                  "            getBridge().getWebView().setOnLongClickListener(v -> true);\n"
                   "            getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {\n"
                   "                @Override\n"
                   "                public Bitmap getDefaultVideoPoster() {\n"

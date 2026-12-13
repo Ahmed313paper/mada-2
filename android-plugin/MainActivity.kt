@@ -14,11 +14,17 @@ class MainActivity : BridgeActivity() {
         super.onCreate(savedInstanceState)
 
         // Replace Android WebView's default gray play-triangle video poster with a 1x1 pure OLED black bitmap
+        // and disable WebView's built-in ~400ms long-press haptic buzz so MADA emits strictly ONE 18ms pulse.
         bridge?.let { capBridge ->
-            capBridge.webView?.webChromeClient = object : BridgeWebChromeClient(capBridge) {
-                override fun getDefaultVideoPoster(): Bitmap {
-                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(Color.BLACK)
+            capBridge.webView?.let { wv ->
+                wv.isHapticFeedbackEnabled = false
+                wv.isLongClickable = false
+                wv.setOnLongClickListener { true }
+                wv.webChromeClient = object : BridgeWebChromeClient(capBridge) {
+                    override fun getDefaultVideoPoster(): Bitmap {
+                        return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(Color.BLACK)
+                        }
                     }
                 }
             }

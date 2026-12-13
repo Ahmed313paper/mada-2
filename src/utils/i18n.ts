@@ -461,6 +461,17 @@ export interface Translations {
       checkUpdatesBtn: string;
       checkingUpdates: string;
       upToDateMessage: string;
+      nativeBadge: string;
+      nativePackageLabel: string;
+      nativeEngineLabel: string;
+      nativeEngineValue: string;
+      nativeUpToDateMessage: string;
+      nativeUpdateAvailableTitle: (tag: string) => string;
+      nativeUpdateCta: string;
+      nativeOfflineError: string;
+      quickLinksTitle: string;
+      officialWebLink: string;
+      mirvaPortalLink: string;
       iosHintTitle: string;
       iosHintBody: string;
       desktopHintBody: string;
@@ -941,10 +952,10 @@ const AR: Translations = {
     },
     qrModal: {
       title: 'مشاركة التطبيق عبر QR',
-      subtitle: 'امسح الرمز لفتح مَدى — MADA على هاتف أو جهاز آخر فوراً',
+      subtitle: 'امسح الرمز لفتح مَدى — MADA على الويب أو تحميل التطبيق على هاتف آخر',
       copyUrl: 'نسخ رابط التطبيق',
       copiedUrl: 'تم نسخ الرابط!',
-      scanHint: 'يعمل كـ تطبيق ويب مستقل (PWA) بدون حساب أو تسجيل',
+      scanHint: 'يعمل عبر المتصفح أو كتطبيق أندرويد محلي بدون حساب أو تسجيل',
     },
     aboutModal: {
       title: 'حول مَدى — MADA',
@@ -972,6 +983,17 @@ const AR: Translations = {
       checkUpdatesBtn: 'فحص التحديثات الآن',
       checkingUpdates: 'جارٍ فحص التحديثات...',
       upToDateMessage: 'أنت تستخدم أحدث إصدار متاح (v2.4).',
+      nativeBadge: 'تطبيق أندرويد أصلي • Capacitor APK',
+      nativePackageLabel: 'معرّف الحزمة',
+      nativeEngineLabel: 'محرك التشغيل النشط',
+      nativeEngineValue: 'Media3 Audio + Direct Storage',
+      nativeUpToDateMessage: 'أنت تستخدم أحدث إصدار رسمي v2.4.0',
+      nativeUpdateAvailableTitle: (tag: string) => `يتوفر إصدار جديد (${tag})`,
+      nativeUpdateCta: 'تحديث إلى الإصدار الجديد (APK)',
+      nativeOfflineError: 'تعذر الاتصال بالخادم — تحقق من اتصال الإنترنت وحاول مجدداً.',
+      quickLinksTitle: 'روابط مَدى ومنظومة ميرفا',
+      officialWebLink: 'فتح موقع مَدى الرسمي (Web)',
+      mirvaPortalLink: 'بوابة منظومة ميرفا • MIRVA',
       iosHintTitle: 'طريقة التثبيت على Safari / iOS',
       iosHintBody: 'اضغط على زر المشاركة في Safari ثم اختر "إضافة إلى الشاشة الرئيسية".',
       desktopHintBody: 'اضغط على أيقونة التثبيت في شريط عنوان المتصفح لإضافة مَدى كتطبيق مستقل.',
@@ -1462,10 +1484,10 @@ const EN: Translations = {
     },
     qrModal: {
       title: 'Share MADA (QR)',
-      subtitle: 'Scan this code to open مَدى — MADA on another phone or tablet',
+      subtitle: 'Scan to open MADA on the web or download on another device',
       copyUrl: 'Copy App Link',
       copiedUrl: 'Link Copied!',
-      scanHint: 'Runs locally as a standalone PWA with zero cloud login',
+      scanHint: 'Works on the web or as a local Android app with zero account login',
     },
     aboutModal: {
       title: 'About مَدى — MADA',
@@ -1493,6 +1515,17 @@ const EN: Translations = {
       checkUpdatesBtn: 'Check for Updates Now',
       checkingUpdates: 'Checking updates...',
       upToDateMessage: 'You are on the latest available release (v2.4).',
+      nativeBadge: 'Native Android App • Capacitor APK',
+      nativePackageLabel: 'Package ID',
+      nativeEngineLabel: 'Active Native Engine',
+      nativeEngineValue: 'Media3 Audio + Direct Storage',
+      nativeUpToDateMessage: 'You are running the latest official release v2.4.0',
+      nativeUpdateAvailableTitle: (tag: string) => `New release available (${tag})`,
+      nativeUpdateCta: 'Update to New Release (APK)',
+      nativeOfflineError: 'Unable to reach GitHub Releases — check your connection and try again.',
+      quickLinksTitle: 'MADA & MIRVA Quick Links',
+      officialWebLink: 'Open Official MADA Web App',
+      mirvaPortalLink: 'MIRVA Ecosystem Portal',
       iosHintTitle: 'Install on Safari / iOS',
       iosHintBody: 'Tap Share in Safari, then choose "Add to Home Screen".',
       desktopHintBody: 'Use the browser address bar install icon to add MADA as a standalone desktop app.',
