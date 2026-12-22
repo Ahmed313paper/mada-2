@@ -629,6 +629,32 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Verify APK signing certificate SHA-256
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $ANDROID_SDK_ROOT/build-tools"
+            exit 1
+          fi
+          CERT_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          echo "$CERT_OUTPUT"
+          APK_SHA256="$(echo "$CERT_OUTPUT" | grep -i "certificate SHA-256 digest:" | head -n 1 | awk '{print $NF}')"
+          KS_SHA256="$(keytool -list -v -keystore android/app/mirva-signing.jks -alias mirva -storepass "${MIRVA_KEYSTORE_PASSWORD:-mirva2026release}" | grep -i "SHA256:" | head -n 1 | awk '{print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "APK SHA-256: $APK_SHA256"
+          echo "Keystore SHA-256: $KS_SHA256"
+          {
+            echo "### MADA APK Signing Verification"
+            echo "- **APK Path:** \`$APK_PATH\`"
+            echo "- **Signer SHA-256:** \`$APK_SHA256\`"
+            echo "- **Keystore Alias:** \`mirva\` (\`android/app/mirva-signing.jks\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$KS_SHA256" ] && [ -n "$APK_SHA256" ] && [ "$APK_SHA256" != "$KS_SHA256" ]; then
+            echo "::error::APK SHA-256 ($APK_SHA256) does not match persistent keystore SHA-256 ($KS_SHA256)!"
+            exit 1
+          fi
+          echo "Verified persistent MIRVA signing certificate match."
+
       - name: Upload MADA Android APK Artifact
         uses: actions/upload-artifact@v4
         with:

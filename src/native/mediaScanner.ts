@@ -79,8 +79,15 @@ export interface ExternalMediaPayload {
   filePath?: string;
   displayName: string;
   title?: string;
+  artist?: string;
+  channel?: string;
+  sourceApp?: string;
   mimeType: string;
   sizeBytes: number;
+  durationMs?: number;
+  thumbnailUri?: string;
+  lyricsText?: string;
+  subtitleText?: string;
   mediaType: 'video' | 'audio';
   receivedAt?: number;
 }
@@ -164,6 +171,7 @@ export interface MadaMediaStorePluginInterface {
     needsInstallPermission?: boolean;
     filePath?: string;
   }>;
+  finishActivity?(): Promise<void>;
   exitApp?(): Promise<void>;
   addListener?(
     eventName: 'musicMediaAction',
@@ -747,6 +755,18 @@ export function subscribeApkDownloadProgress(
   return () => {
     window.removeEventListener('mada:apkDownloadProgress', handler);
   };
+}
+
+export async function finishNativeActivity(): Promise<void> {
+  if (isNativeAndroidOrIOS() && typeof MadaMediaStore.finishActivity === 'function') {
+    try {
+      await MadaMediaStore.finishActivity();
+      return;
+    } catch {
+      // Fall through to exitNativeApp
+    }
+  }
+  await exitNativeApp();
 }
 
 export async function exitNativeApp(): Promise<void> {

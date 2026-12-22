@@ -114,10 +114,146 @@ class MadaMediaStorePlugin : Plugin() {
             }
         }
 
+        private fun extractExtraUri(intent: Intent, vararg keys: String): Uri? {
+            for (key in keys) {
+                runCatching {
+                    val str = intent.getStringExtra(key)?.trim()
+                    if (!str.isNullOrEmpty()) {
+                        return if (str.startsWith("/")) Uri.fromFile(File(str)) else Uri.parse(str)
+                    }
+                }
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    val parcel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(key, Uri::class.java)
+                    } else {
+                        intent.getParcelableExtra<Uri>(key)
+                    }
+                    if (parcel != null) return parcel
+                }
+            }
+            return null
+        }
+
+        private fun readTextFromUri(context: Context, uri: Uri, maxBytes: Int = 2 * 1024 * 1024): String {
+            return runCatching {
+                when (uri.scheme?.lowercase()) {
+                    "file" -> {
+                        val p = uri.path ?: return@runCatching ""
+                        val f = File(p)
+                        if (!f.exists() || !f.canRead() || f.length() > maxBytes) return@runCatching ""
+                        f.readText(Charsets.UTF_8)
+                    }
+                    "content" -> {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val buffer = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            var total = 0
+                            while (total < maxBytes) {
+                                val read = input.read(chunk, 0, minOf(chunk.size, maxBytes - total))
+                                if (read <= 0) break
+                                buffer.write(chunk, 0, read)
+                                total += read
+                            }
+                            buffer.toString("UTF-8")
+                        } ?: ""
+                    }
+                    else -> ""
+                }
+            }.getOrDefault("").trim()
+        }
+
+        private fun readSiblingText(filePath: String, extensions: List<String>): String {
+            if (filePath.isBlank()) return ""
+            return runCatching {
+                val mediaFile = File(filePath)
+                val parent = mediaFile.parentFile ?: return@runCatching ""
+                val baseName = mediaFile.nameWithoutExtension
+                if (baseName.isBlank()) return@runCatching ""
+                for (ext in extensions) {
+                    val candidate = File(parent, "$baseName.$ext")
+                    if (candidate.exists() && candidate.isFile && candidate.canRead() && candidate.length() in 1..(2 * 1024 * 1024)) {
+                        return@runCatching candidate.readText(Charsets.UTF_8).trim()
+                    }
+                }
+                ""
+            }.getOrDefault("")
+        }
+
+        private fun copyContentUriToCacheFile(
+            context: Context,
+            uri: Uri,
+            cacheSubdir: String,
+            fileName: String,
+            cleanOld: Boolean
+        ): File? {
+            return runCatching {
+                val dir = File(context.cacheDir, cacheSubdir)
+                if (!dir.exists()) dir.mkdirs()
+                if (cleanOld) {
+                    dir.listFiles()?.forEach { old ->
+                        runCatching { old.delete() }
+                    }
+                }
+                val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]+"), "_").ifBlank { "media_tmp" }
+                val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                } ?: return@runCatching null
+                if (outFile.exists() && outFile.length() > 0L) outFile else null
+            }.getOrNull()
+        }
+
+        private fun extractDurationMsSafe(context: Context, filePath: String, uri: Uri): Long {
+            val retriever = MediaMetadataRetriever()
+            return try {
+                when {
+                    filePath.isNotBlank() && File(filePath).exists() -> retriever.setDataSource(filePath)
+                    uri.scheme == "file" && !uri.path.isNullOrBlank() -> retriever.setDataSource(uri.path)
+                    else -> retriever.setDataSource(context, uri)
+                }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.coerceAtLeast(0L)
+                    ?: 0L
+            } catch (_: Exception) {
+                0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        private fun parseDurationExtraMs(intent: Intent): Long {
+            val extras = intent.extras ?: return 0L
+            for (key in arrayOf("duration_ms", "durationMs", "duration")) {
+                if (!extras.containsKey(key)) continue
+                @Suppress("DEPRECATION")
+                val raw = extras.get(key) ?: continue
+                val num = when (raw) {
+                    is Long -> raw
+                    is Int -> raw.toLong()
+                    is Double -> Math.round(raw)
+                    is Float -> Math.round(raw.toDouble())
+                    is String -> raw.trim().toDoubleOrNull()?.let { Math.round(it) } ?: 0L
+                    else -> 0L
+                }
+                if (num > 0L) return num
+            }
+            return 0L
+        }
+
         @JvmStatic
         fun handleExternalViewIntent(context: Context, intent: Intent?, webView: WebView?) {
             if (intent?.action != Intent.ACTION_VIEW) return
-            val uri = intent.data ?: return
+            val uri = intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri ?: return
             val uriString = uri.toString().trim()
             if (uriString.isEmpty()) return
 
@@ -126,6 +262,18 @@ class MadaMediaStorePlugin : Plugin() {
                 ?.takeIf { it.isNotBlank() }
                 ?: intent.type?.takeIf { it.isNotBlank() }
                 ?: ""
+
+            val extraTitle = intent.getStringExtra("title")?.trim().orEmpty()
+            val extraArtist = (
+                intent.getStringExtra("artist")
+                    ?: intent.getStringExtra("channel")
+                    ?: ""
+                ).trim()
+            val extraSourceApp = (intent.getStringExtra("source_app") ?: "").trim().lowercase()
+            val extraDurationMs = parseDurationExtraMs(intent)
+            val lyricsUri = extractExtraUri(intent, "lyrics_uri", "lyricsUri")
+            val subtitleUri = extractExtraUri(intent, "subtitle_uri", "subtitleUri")
+            val thumbnailUriExtra = extractExtraUri(intent, "thumbnail_uri", "thumbnailUri")
 
             var displayName = ""
             var sizeBytes = 0L
@@ -151,6 +299,13 @@ class MadaMediaStorePlugin : Plugin() {
                         }
                     }
                 }
+                if (sizeBytes <= 0L) {
+                    sizeBytes = runCatching {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            afd.length.takeIf { it >= 0L } ?: 0L
+                        } ?: 0L
+                    }.getOrDefault(0L)
+                }
             } else if (uri.scheme == "file") {
                 val p = uri.path
                 if (!p.isNullOrBlank()) {
@@ -165,7 +320,7 @@ class MadaMediaStorePlugin : Plugin() {
                     ?.substringAfterLast('/')
                     ?.substringAfterLast(':')
                     ?.takeIf { it.isNotBlank() }
-                    ?: "Media"
+                    ?: extraTitle.ifBlank { "Media" }
             }
 
             var resolvedFilePath = ""
@@ -204,35 +359,109 @@ class MadaMediaStorePlugin : Plugin() {
                 lowerName.matches(Regex(".*\\.(mp3|m4a|aac|wav|ogg|flac|opus)$"))
 
             val mediaType = if (isAudio) "audio" else "video"
-            val cleanTitle = displayName.substringBeforeLast('.').ifBlank { displayName }
-            val playableUri = if (resolvedFilePath.isNotEmpty()) {
-                Uri.fromFile(File(resolvedFilePath)).toString()
-            } else {
-                uriString
-            }
+            val cleanTitle = extraTitle.ifBlank { displayName.substringBeforeLast('.').ifBlank { displayName } }
+            val appCtx = context.applicationContext
+            val receivedAt = System.currentTimeMillis()
 
-            val payload = JSObject().apply {
-                put("uri", uriString)
-                put("playableUri", playableUri)
-                put("contentUri", if (uri.scheme == "content") uriString else "")
-                put("filePath", resolvedFilePath)
-                put("displayName", displayName)
-                put("title", cleanTitle)
-                put("mimeType", resolvedMime.ifBlank { if (isAudio) "audio/mpeg" else "video/mp4" })
-                put("sizeBytes", sizeBytes)
-                put("mediaType", mediaType)
-                put("receivedAt", System.currentTimeMillis())
-            }
+            // Perform content:// stream proxying (for WebView <video>), thumbnail caching, metadata,
+            // and companion .lrc/.srt loading off the UI thread so launch stays instant and ANR-free.
+            Thread {
+                var playableUri = if (resolvedFilePath.isNotEmpty()) {
+                    Uri.fromFile(File(resolvedFilePath)).toString()
+                } else {
+                    uriString
+                }
+                var finalSizeBytes = sizeBytes
+                var cachedPlayPath = ""
 
-            setPendingExternalMedia(payload)
+                // WebView HTML5 <video> cannot decode content:// URIs directly; copy safely to cacheDir/mada_ext_play/
+                // so Capacitor.convertFileSrc serves it smoothly with full HTTP Range seeking.
+                if (!isAudio && resolvedFilePath.isEmpty() && uri.scheme == "content") {
+                    val cachedFile = copyContentUriToCacheFile(
+                        context = appCtx,
+                        uri = uri,
+                        cacheSubdir = "mada_ext_play",
+                        fileName = displayName,
+                        cleanOld = true
+                    )
+                    if (cachedFile != null) {
+                        cachedPlayPath = cachedFile.absolutePath
+                        playableUri = Uri.fromFile(cachedFile).toString()
+                        if (finalSizeBytes <= 0L) {
+                            finalSizeBytes = cachedFile.length().coerceAtLeast(0L)
+                        }
+                    }
+                }
 
-            val payloadJson = payload.toString()
-            webView?.post {
-                webView.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('mada:openExternalMedia', { detail: $payloadJson }));",
-                    null
-                )
-            }
+                val durationMs = if (extraDurationMs > 0L) {
+                    extraDurationMs
+                } else {
+                    extractDurationMsSafe(appCtx, resolvedFilePath.ifEmpty { cachedPlayPath }, uri)
+                }
+
+                var lyricsText = if (lyricsUri != null) readTextFromUri(appCtx, lyricsUri) else ""
+                var subtitleText = if (subtitleUri != null) readTextFromUri(appCtx, subtitleUri) else ""
+
+                if (lyricsText.isEmpty() && resolvedFilePath.isNotEmpty()) {
+                    lyricsText = readSiblingText(resolvedFilePath, listOf("lrc"))
+                }
+                if (subtitleText.isEmpty() && resolvedFilePath.isNotEmpty()) {
+                    subtitleText = readSiblingText(resolvedFilePath, listOf("srt", "vtt"))
+                }
+
+                // If subtitle_uri contains .lrc or lyrics_uri contains .srt, cross-populate cleanly
+                if (lyricsText.isEmpty() && subtitleText.contains(Regex("\\[\\d{1,2}:\\d{2}"))) {
+                    lyricsText = subtitleText
+                }
+
+                var resolvedThumbUri = ""
+                if (thumbnailUriExtra != null) {
+                    resolvedThumbUri = when (thumbnailUriExtra.scheme?.lowercase()) {
+                        "http", "https", "file" -> thumbnailUriExtra.toString()
+                        "content" -> {
+                            val thumbFile = copyContentUriToCacheFile(
+                                context = appCtx,
+                                uri = thumbnailUriExtra,
+                                cacheSubdir = "mada_ext_thumbs",
+                                fileName = "thumb_${receivedAt}.jpg",
+                                cleanOld = true
+                            )
+                            thumbFile?.let { Uri.fromFile(it).toString() } ?: ""
+                        }
+                        else -> ""
+                    }
+                }
+
+                val payload = JSObject().apply {
+                    put("uri", uriString)
+                    put("playableUri", playableUri)
+                    put("contentUri", if (uri.scheme == "content") uriString else "")
+                    put("filePath", resolvedFilePath)
+                    put("displayName", displayName)
+                    put("title", cleanTitle)
+                    if (extraArtist.isNotEmpty()) put("artist", extraArtist)
+                    if (extraSourceApp.isNotEmpty()) put("sourceApp", extraSourceApp)
+                    put("mimeType", resolvedMime.ifBlank { if (isAudio) "audio/mpeg" else "video/mp4" })
+                    put("sizeBytes", finalSizeBytes)
+                    put("durationMs", durationMs)
+                    if (resolvedThumbUri.isNotEmpty()) put("thumbnailUri", resolvedThumbUri)
+                    if (lyricsText.isNotEmpty()) put("lyricsText", lyricsText)
+                    if (subtitleText.isNotEmpty()) put("subtitleText", subtitleText)
+                    put("mediaType", mediaType)
+                    put("receivedAt", receivedAt)
+                }
+
+                setPendingExternalMedia(payload)
+
+                val payloadJson = payload.toString()
+                val targetWebView = webView ?: activeInstance?.bridge?.webView
+                targetWebView?.post {
+                    targetWebView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('mada:openExternalMedia', { detail: $payloadJson }));",
+                        null
+                    )
+                }
+            }.start()
         }
 
         @JvmStatic
@@ -291,6 +520,7 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     private var volumeReceiver: BroadcastReceiver? = null
+    private var mediaAddedReceiver: BroadcastReceiver? = null
 
     @Volatile
     private var lastVibrateAtMs: Long = 0L
@@ -300,16 +530,91 @@ class MadaMediaStorePlugin : Plugin() {
         activeInstance = this
         bindAudioServiceCallbacks()
         registerVolumeObserver()
+        registerMediaAddedObserver()
     }
 
     override fun handleOnDestroy() {
         MadaAudioService.transportListener = null
         MadaAudioService.stateListener = null
         unregisterVolumeObserver()
+        unregisterMediaAddedObserver()
         if (activeInstance === this) {
             activeInstance = null
         }
         super.handleOnDestroy()
+    }
+
+    private fun registerMediaAddedObserver() {
+        if (mediaAddedReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != "app.mirva.action.MEDIA_ADDED") return
+                val extraPath = (
+                    intent.getStringExtra("path")
+                        ?: intent.getStringExtra("filePath")
+                        ?: ""
+                    ).trim()
+                val extraUri = (intent.getStringExtra("uri") ?: intent.dataString ?: "").trim()
+
+                val pathsToScan = mutableListOf<String>()
+                if (extraPath.isNotEmpty()) pathsToScan.add(extraPath)
+                runCatching {
+                    val dlRasid = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RASID")
+                    if (dlRasid.exists()) pathsToScan.add(dlRasid.absolutePath)
+                    val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                    if (movies.exists()) pathsToScan.add(movies.absolutePath)
+                    val music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                    if (music.exists()) pathsToScan.add(music.absolutePath)
+                }
+                if (pathsToScan.isNotEmpty()) {
+                    scanMediaPaths(pathsToScan.toTypedArray())
+                }
+
+                val detail = JSObject().apply {
+                    put("path", extraPath)
+                    put("uri", extraUri)
+                    put("receivedAt", System.currentTimeMillis())
+                }
+                val json = detail.toString()
+                bridge?.webView?.post {
+                    bridge?.webView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('mada:mediaAddedBroadcast', { detail: $json }));",
+                        null
+                    )
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter("app.mirva.action.MEDIA_ADDED")
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            mediaAddedReceiver = receiver
+        } catch (_: Exception) {
+            mediaAddedReceiver = null
+        }
+    }
+
+    private fun unregisterMediaAddedObserver() {
+        val receiver = mediaAddedReceiver ?: return
+        mediaAddedReceiver = null
+        try {
+            context.unregisterReceiver(receiver)
+        } catch (_: Exception) {
+            // Ignore already unregistered receiver
+        }
+    }
+
+    @PluginMethod
+    fun finishActivity(call: PluginCall) {
+        val targetActivity = activity
+        call.resolve()
+        targetActivity?.runOnUiThread {
+            targetActivity.finish()
+        }
     }
 
     private fun registerVolumeObserver() {
@@ -799,6 +1104,18 @@ class MadaMediaStorePlugin : Plugin() {
 
     private fun executeScan(call: PluginCall) {
         try {
+            // Ensure recently added media from RASID / MIRVA apps is visible promptly in MediaStore
+            runCatching {
+                val quickDirs = listOfNotNull(
+                    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RASID").takeIf { it.exists() },
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).takeIf { it.exists() },
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).takeIf { it.exists() }
+                ).map { it.absolutePath }.toTypedArray()
+                if (quickDirs.isNotEmpty()) {
+                    scanMediaPaths(quickDirs)
+                }
+            }
+
             val items = JSArray()
             queryMediaCollection(
                 uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,

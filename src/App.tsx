@@ -94,6 +94,7 @@ import {
   copyNativeMediaFiles,
   deleteNativeMediaFiles,
   exitNativeApp,
+  finishNativeActivity,
   hasNativeAllFilesAccess,
   isNativeAndroidOrIOS,
   moveNativeMediaFiles,
@@ -298,6 +299,7 @@ export default function App() {
   const lastNativePlayingStateRef = useRef<boolean>(false);
   const lastNativeRateRef = useRef<number>(1);
   const lastHandledExternalMediaKeyRef = useRef<string | null>(null);
+  const externalReturnSourceAppRef = useRef<string | null>(null);
 
   const [allFilesAccessGranted, setAllFilesAccessGranted] = useState<boolean>(
     () => !isNativeAndroidOrIOS()
@@ -664,6 +666,7 @@ export default function App() {
         const handle = await mod.App.addListener('appStateChange', ({ isActive }) => {
           if (isActive) {
             void refreshAllFilesAccessStatus();
+            void performScan();
           }
         });
         if (!active) {
@@ -777,6 +780,18 @@ export default function App() {
         onBack: () => {
           setNowPlayingSheet('none');
           setMusicStudioOpen(false);
+          if (
+            externalReturnSourceAppRef.current === 'rasid' &&
+            miniPlayer?.item.id.startsWith('external-audio-')
+          ) {
+            externalReturnSourceAppRef.current = null;
+            nativeLoadedTrackIdRef.current = null;
+            lastNativePlayingStateRef.current = false;
+            void nativeAudioStop();
+            void clearNativeMusicMediaSession();
+            setMiniPlayer(null);
+            void finishNativeActivity();
+          }
         },
       },
       // Level 2: Full-Screen Video Player
@@ -784,12 +799,19 @@ export default function App() {
         id: 'video-player',
         active: activeVideo !== null,
         onBack: () => {
+          const shouldReturnToRasid =
+            externalReturnSourceAppRef.current === 'rasid' &&
+            activeVideo?.id.startsWith('external-video-');
           setVideoDrawerSubModal('none');
           setVideoPlayerPopover('none');
           setActiveVideo(null);
           setActivePlaylistQueue(null);
           void setNativeImmersiveMode(false);
           void setNativeScreenOrientation('portrait');
+          if (shouldReturnToRasid) {
+            externalReturnSourceAppRef.current = null;
+            void finishNativeActivity();
+          }
         },
       },
       // Level 1 (Highest Priority): Active Modals, Sheets & Drawers
@@ -2078,13 +2100,31 @@ export default function App() {
     const displayName = (payload.displayName || payload.title || 'Media').trim();
     const cleanTitle =
       (payload.title || displayName.replace(/\.[^/.]+$/, '')).trim() || 'Media';
+    const sourceApp = (payload.sourceApp || '').trim().toLowerCase();
+    externalReturnSourceAppRef.current = sourceApp === 'rasid' ? 'rasid' : null;
+    const resolvedArtist =
+      (payload.artist || payload.channel || '').trim() ||
+      (sourceApp === 'rasid' ? 'RASID' : 'MIRVA');
     const parentFolder = payload.filePath
       ? payload.filePath.replace(/[/\\][^/\\]+$/, '') || '/External'
-      : '/External';
-    const folderLabel = parentFolder.split(/[/\\]/).filter(Boolean).pop() || 'External';
+      : sourceApp === 'rasid'
+        ? '/RASID'
+        : '/External';
+    const folderLabel =
+      parentFolder.split(/[/\\]/).filter(Boolean).pop() ||
+      (sourceApp === 'rasid' ? 'RASID' : 'External');
     const contentUri =
       payload.contentUri || (rawUri.startsWith('content://') ? rawUri : undefined);
     const playableSrc = convertExternalUriToPlayableSrc(payload.playableUri || rawUri);
+    const resolvedDurationMs =
+      typeof payload.durationMs === 'number' && payload.durationMs > 0
+        ? Math.round(payload.durationMs)
+        : 1000;
+    const resolvedThumbSrc = payload.thumbnailUri
+      ? convertExternalUriToPlayableSrc(payload.thumbnailUri)
+      : undefined;
+    const resolvedLyrics = payload.lyricsText?.trim() || undefined;
+    const resolvedSubtitles = payload.subtitleText?.trim() || undefined;
 
     if (payload.mediaType === 'audio') {
       setVideoDrawerSubModal('none');
@@ -2098,16 +2138,20 @@ export default function App() {
       const extAudio: MediaItem = {
         id: `external-audio-${payload.receivedAt || Date.now()}`,
         title: cleanTitle,
-        artist: 'MIRVA',
+        artist: resolvedArtist,
         album: folderLabel,
         folderName: folderLabel,
         folderPath: parentFolder,
         filePath: payload.filePath || undefined,
         contentUri,
-        durationMs: 1000,
+        durationMs: resolvedDurationMs,
         sizeBytes: Number(payload.sizeBytes) || 0,
         dateAdded: Math.floor(Date.now() / 1000),
         uri: playableSrc,
+        artworkUri: resolvedThumbSrc,
+        thumbnailUri: resolvedThumbSrc,
+        defaultLrc: resolvedLyrics,
+        defaultSrt: resolvedSubtitles,
         mimeType: payload.mimeType || 'audio/mpeg',
         kind: 'audio',
       };
@@ -2119,7 +2163,7 @@ export default function App() {
         item: extAudio,
         isPlaying: true,
         positionSec: 0,
-        durationSec: 1,
+        durationSec: Math.max(1, resolvedDurationMs / 1000),
         playbackRate: 1,
         mode: 'audio',
       });
@@ -2129,23 +2173,41 @@ export default function App() {
     const extVideo: MediaItem = {
       id: `external-video-${payload.receivedAt || Date.now()}`,
       title: cleanTitle,
-      artist: 'MIRVA',
+      artist: resolvedArtist,
       album: folderLabel,
       folderName: folderLabel,
       folderPath: parentFolder,
       filePath: payload.filePath || undefined,
       contentUri,
-      durationMs: 1000,
+      durationMs: resolvedDurationMs,
       sizeBytes: Number(payload.sizeBytes) || 0,
       dateAdded: Math.floor(Date.now() / 1000),
       uri: playableSrc,
+      thumbnailUri: resolvedThumbSrc,
+      defaultSrt: resolvedSubtitles,
+      defaultLrc: resolvedLyrics,
       mimeType: payload.mimeType || 'video/mp4',
       kind: 'video',
       posterGradient: 'from-emerald-950 via-zinc-900 to-black',
     };
 
     setActiveTab('video');
-    handlePlayVideo(extVideo, null, null);
+    handlePlayVideo(
+      extVideo,
+      resolvedSubtitles
+        ? {
+            mediaId: extVideo.id,
+            title: extVideo.title,
+            uri: extVideo.uri,
+            folderPath: extVideo.folderPath,
+            positionSec: 0,
+            durationSec: Math.max(1, resolvedDurationMs / 1000),
+            playbackRate: 1,
+            subtitlesEnabled: true,
+          }
+        : null,
+      null
+    );
   };
 
   useEffect(() => {
@@ -2165,12 +2227,18 @@ export default function App() {
       openExternalMediaRef.current(detail);
     };
 
+    const handleMediaAddedBroadcast = () => {
+      void performScan();
+    };
+
     window.addEventListener('mada:openExternalMedia', handleWarmExternalMedia);
+    window.addEventListener('mada:mediaAddedBroadcast', handleMediaAddedBroadcast);
     return () => {
       active = false;
       window.removeEventListener('mada:openExternalMedia', handleWarmExternalMedia);
+      window.removeEventListener('mada:mediaAddedBroadcast', handleMediaAddedBroadcast);
     };
-  }, []);
+  }, [performScan]);
 
   useEffect(() => {
     if (!isNativeAudioEngineActive || !miniPlayer) {
@@ -3074,10 +3142,19 @@ export default function App() {
         onDeleteAndNext={handleDeleteAndNext}
         onHeadsetDisconnectPause={triggerHeadsetToast}
         onClose={() => {
+          const shouldReturnToRasid =
+            externalReturnSourceAppRef.current === 'rasid' &&
+            activeVideo?.id.startsWith('external-video-');
           setVideoDrawerSubModal('none');
           setVideoPlayerPopover('none');
           setActiveVideo(null);
           setActivePlaylistQueue(null);
+          void setNativeImmersiveMode(false);
+          void setNativeScreenOrientation('portrait');
+          if (shouldReturnToRasid) {
+            externalReturnSourceAppRef.current = null;
+            void finishNativeActivity();
+          }
         }}
       />
 
@@ -3106,8 +3183,20 @@ export default function App() {
         onChangeSheet={setNowPlayingSheet}
         onChangeStudioTab={setNowPlayingStudioTab}
         onClose={() => {
+          const shouldReturnToRasid =
+            externalReturnSourceAppRef.current === 'rasid' &&
+            miniPlayer?.item.id.startsWith('external-audio-');
           setNowPlayingSheet('none');
           setMusicStudioOpen(false);
+          if (shouldReturnToRasid) {
+            externalReturnSourceAppRef.current = null;
+            nativeLoadedTrackIdRef.current = null;
+            lastNativePlayingStateRef.current = false;
+            void nativeAudioStop();
+            void clearNativeMusicMediaSession();
+            setMiniPlayer(null);
+            void finishNativeActivity();
+          }
         }}
         onTogglePlay={() =>
           setMiniPlayer((prev) => (prev ? { ...prev, isPlaying: !prev.isPlaying } : null))
