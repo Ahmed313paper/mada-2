@@ -105,7 +105,6 @@ import {
   nativeAudioSeek,
   nativeAudioSetRate,
   nativeAudioStop,
-  openNativeVideoPlayer,
   permanentlyDeleteNativeMedia,
   renameNativeMediaFile,
   requestNativeAllFilesAccess,
@@ -1355,86 +1354,20 @@ export default function App() {
       ...prev,
       [item.folderPath]: item.id,
     }));
-    let resolvedInitial: Partial<ResumePlaybackState> | null = null;
     if (resumeOverride) {
-      resolvedInitial = resumeOverride;
+      setActiveVideoInitial(resumeOverride);
     } else if (gestureSettings.autoResumeEnabled) {
       const perFileSaved = perFileResumeMap[item.id];
       if (perFileSaved) {
-        resolvedInitial = perFileSaved;
+        setActiveVideoInitial(perFileSaved);
       } else if (resumeState && resumeState.mediaId === item.id) {
-        resolvedInitial = resumeState;
+        setActiveVideoInitial(resumeState);
+      } else {
+        setActiveVideoInitial(null);
       }
+    } else {
+      setActiveVideoInitial(null);
     }
-
-    const isLocalNativeVideo =
-      isNativeAndroidOrIOS() &&
-      !item.isStream &&
-      item.kind === 'video' &&
-      Boolean(item.contentUri || item.filePath || item.uri.includes('/_capacitor_file_/'));
-
-    if (isLocalNativeVideo) {
-      const shouldReturnToRasid =
-        externalReturnSourceAppRef.current === 'rasid' &&
-        item.id.startsWith('external-video-');
-      void openNativeVideoPlayer({
-        contentUri: item.contentUri,
-        filePath: item.filePath,
-        uri: item.uri,
-        title: item.title,
-        mimeType: item.mimeType,
-        startTimeSec: resolvedInitial?.positionSec ?? 0,
-        playbackRate: resolvedInitial?.playbackRate ?? 1,
-        subtitleText: item.defaultSrt,
-        trackId: item.id,
-      }).then((res) => {
-        if (!res) {
-          // Fallback to WebView player if native activity is unavailable
-          setActiveVideoInitial(resolvedInitial);
-          setActiveVideo(item);
-          return;
-        }
-        if (typeof res.positionSec === 'number') {
-          const nextPos = res.ended ? 0 : Math.max(0, res.positionSec);
-          const nextDur = Math.max(
-            1,
-            res.durationSec && res.durationSec > 0
-              ? res.durationSec
-              : item.durationMs / 1000
-          );
-          const savedState: ResumePlaybackState = {
-            mediaId: item.id,
-            title: item.title,
-            folderPath: item.folderPath,
-            uri: item.uri,
-            positionSec: nextPos,
-            durationSec: nextDur,
-            playbackRate: res.playbackRate ?? resolvedInitial?.playbackRate ?? 1,
-            subtitlesEnabled: resolvedInitial?.subtitlesEnabled ?? false,
-            subtitleOffsetSec: resolvedInitial?.subtitleOffsetSec ?? 0,
-            audioDelaySec: resolvedInitial?.audioDelaySec ?? 0,
-            updatedAt: Date.now(),
-          };
-          if (gestureSettings.autoResumeEnabled) {
-            setResumeState(savedState);
-            setPerFileResumeMap((prev) => ({
-              ...prev,
-              [savedState.mediaId]: savedState,
-            }));
-            void updateMediaRecordsInStore([
-              { id: savedState.mediaId, patch: { lastPosition: savedState.positionSec } },
-            ]);
-          }
-        }
-        if (shouldReturnToRasid) {
-          externalReturnSourceAppRef.current = null;
-          void finishNativeActivity();
-        }
-      });
-      return;
-    }
-
-    setActiveVideoInitial(resolvedInitial);
     setActiveVideo(item);
   };
 

@@ -88,8 +88,6 @@ import {
   clearNativeMusicMediaSession,
   getNativeDeviceVolume,
   isNativeAndroidOrIOS,
-  openNativeVideoPlayer,
-  openVideoInSystemPlayer,
   setNativeDeviceVolume,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
@@ -400,13 +398,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   } | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
-  const [videoErrorInfo, setVideoErrorInfo] = useState<{
-    code: number | null;
-    codeName: string;
-    message: string;
-    hint: string;
-  } | null>(null);
-  const [showErrorDetails, setShowErrorDetails] = useState(false);
 
   const appliedInitialSeekRef = useRef(false);
   const hudTimerRef = useRef<number | null>(null);
@@ -705,8 +696,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setIsFirstFrameReady(false);
     setScrubPreviewTime(null);
     setHasError(false);
-    setVideoErrorInfo(null);
-    setShowErrorDetails(false);
     setNoticeBanner(null);
     setVideoDimensions(null);
     setQuickStreamError(null);
@@ -1773,108 +1762,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             />
           </div>
         ) : hasError ? (
-          <div
-            data-testid="player-error-panel"
-            dir={language === 'ar' ? 'rtl' : 'ltr'}
-            className="px-6 text-center max-w-lg space-y-3 z-20"
-          >
-            <p className="text-sm text-rose-400 font-semibold">{t.player.streamError}</p>
-            {videoErrorInfo?.hint && (
-              <p className="text-xs text-amber-300/90 leading-relaxed">{videoErrorInfo.hint}</p>
-            )}
-            {isNativeAndroidOrIOS() && (
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  data-testid="player-open-native-media3"
-                  onClick={() => {
-                    void openNativeVideoPlayer({
-                      contentUri: item.contentUri,
-                      filePath: item.filePath,
-                      uri: item.uri,
-                      title: item.title,
-                      mimeType: item.mimeType,
-                      startTimeSec: currentTime,
-                      playbackRate,
-                      subtitleText: item.defaultSrt,
-                      trackId: item.id,
-                    }).then((res) => {
-                      if (res && res.closed) {
-                        if (typeof res.positionSec === 'number') {
-                          const nextPos = res.ended ? 0 : res.positionSec;
-                          persistSnapshot(nextPos, res.durationSec, res.playbackRate);
-                        }
-                        onClose();
-                      }
-                    });
-                  }}
-                  className="px-4 py-2 rounded-full bg-[#10B981] text-white text-xs font-semibold hover:bg-emerald-500 transition-colors"
-                >
-                  {language === 'ar' ? 'تشغيل بالمشغّل الأصلي (Media3)' : 'Play in Native Media3 Player'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="player-open-system-player"
-                  onClick={() => {
-                    void openVideoInSystemPlayer({
-                      contentUri: item.contentUri,
-                      filePath: item.filePath,
-                      uri: item.uri,
-                      mimeType: item.mimeType,
-                    });
-                  }}
-                  className="px-4 py-2 rounded-full bg-zinc-800 border border-white/15 text-white text-xs font-semibold hover:bg-zinc-700 transition-colors"
-                >
-                  {language === 'ar' ? 'فتح بمشغّل النظام' : 'Open in System Player'}
-                </button>
-              </div>
-            )}
-            <div className="pt-1">
-              <button
-                type="button"
-                data-testid="player-error-details-toggle"
-                onClick={() => setShowErrorDetails((prev) => !prev)}
-                className="text-[11px] text-zinc-400 hover:text-zinc-200 underline underline-offset-2"
-              >
-                {showErrorDetails
-                  ? language === 'ar'
-                    ? 'إخفاء التفاصيل التقنية'
-                    : 'Hide technical details'
-                  : language === 'ar'
-                    ? 'عرض تفاصيل الخطأ التقنية'
-                    : 'Show technical error details'}
-              </button>
-              {showErrorDetails && (
-                <div
-                  dir="ltr"
-                  data-testid="player-error-details"
-                  className="mt-2 p-3 rounded-xl bg-zinc-900/95 border border-white/10 text-left text-[11px] font-mono text-zinc-300 space-y-1 break-all"
-                >
-                  <div>
-                    <span className="text-zinc-500">code: </span>
-                    <span className="text-rose-300">
-                      {videoErrorInfo?.code ?? 'N/A'} ({videoErrorInfo?.codeName ?? 'UNKNOWN'})
-                    </span>
-                  </div>
-                  {videoErrorInfo?.message && (
-                    <div>
-                      <span className="text-zinc-500">message: </span>
-                      <span>{videoErrorInfo.message}</span>
-                    </div>
-                  )}
-                  <div>
-                    <span className="text-zinc-500">src: </span>
-                    <span>{item.uri}</span>
-                  </div>
-                  {item.contentUri && (
-                    <div>
-                      <span className="text-zinc-500">contentUri: </span>
-                      <span>{item.contentUri}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+          <div className="px-6 text-center max-w-md space-y-3">
+            <p className="text-sm text-rose-400 font-medium">{t.player.streamError}</p>
+            <p className="text-xs text-zinc-400 break-all">{item.uri}</p>
           </div>
         ) : (
           <div
@@ -1916,49 +1806,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onSelectPlaylistIndex(playlistQueue.index + 1);
                 }
               }}
-              onError={(e) => {
-                const mediaErr = e.currentTarget.error;
-                const code = mediaErr ? mediaErr.code : null;
-                const codeName =
-                  code === 1
-                    ? 'MEDIA_ERR_ABORTED'
-                    : code === 2
-                      ? 'MEDIA_ERR_NETWORK'
-                      : code === 3
-                        ? 'MEDIA_ERR_DECODE'
-                        : code === 4
-                          ? 'MEDIA_ERR_SRC_NOT_SUPPORTED'
-                          : 'UNKNOWN';
-                const message = mediaErr?.message?.trim() || '';
-                const isCapacitorFile = item.uri.includes('/_capacitor_file_/');
-                let hint = '';
-                if (isCapacitorFile && (code === 2 || code === 4 || code === null)) {
-                  hint =
-                    language === 'ar'
-                      ? 'السبب المحتمل: قيود Scoped Storage / صلاحية EACCES على مسار _capacitor_file_ — استخدم المشغّل الأصلي (Media3) عبر content://.'
-                      : 'Likely cause: Android Scoped Storage / EACCES blocking _capacitor_file_ — use Native Media3 player via content:// URI.';
-                } else if (code === 3) {
-                  hint =
-                    language === 'ar'
-                      ? 'السبب المحتمل: ترميز فيديو/صوت غير مدعوم في WebView (مثل HEVC/AC3/EAC3) — افتحه بالمشغّل الأصلي أو مشغّل النظام.'
-                      : 'Likely cause: Unsupported video/audio codec in WebView (e.g. HEVC/AC3/EAC3) — open in Media3 or System Player.';
-                } else if (code === 4) {
-                  hint =
-                    language === 'ar'
-                      ? 'السبب المحتمل: الصيغة أو الرابط غير مدعوم في المتصفح الحالي (أو تعذر الوصول للملف).'
-                      : 'Likely cause: Format or URI not supported by WebView (or file inaccessible).';
-                } else if (code === 2) {
-                  hint =
-                    language === 'ar'
-                      ? 'السبب المحتمل: خطأ شبكة أو انقطاع أثناء قراءة الملف.'
-                      : 'Likely cause: Network or I/O error while reading media stream.';
-                } else if (code === 1) {
-                  hint =
-                    language === 'ar'
-                      ? 'السبب المحتمل: تم إلغاء تحميل الفيديو.'
-                      : 'Likely cause: Playback loading was aborted.';
-                }
-                setVideoErrorInfo({ code, codeName, message, hint });
+              onError={() => {
                 setIsFirstFrameReady(true);
                 setHasError(true);
               }}

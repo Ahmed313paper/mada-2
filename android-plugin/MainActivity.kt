@@ -71,10 +71,6 @@ class MainActivity : BridgeActivity() {
             MadaMediaStorePlugin.handleAllFilesAccessActivityResult()
             return
         }
-        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_NATIVE_VIDEO_PLAYER) {
-            MadaMediaStorePlugin.handleNativeVideoPlayerActivityResult(resultCode, data)
-            return
-        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 }
