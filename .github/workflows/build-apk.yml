@@ -150,6 +150,7 @@ jobs:
           mkdir -p android/app/src/main/java/com/mirva/mada
           cp android-plugin/MadaMediaStorePlugin.kt android/app/src/main/java/com/mirva/mada/MadaMediaStorePlugin.kt
           cp android-plugin/MadaAudioService.kt android/app/src/main/java/com/mirva/mada/MadaAudioService.kt
+          cp android-plugin/MadaLocalStreamServer.kt android/app/src/main/java/com/mirva/mada/MadaLocalStreamServer.kt
 
           python3 - <<'PY'
           import os
@@ -466,6 +467,7 @@ jobs:
           app_elem = root.find("application")
           if app_elem is not None:
               app_elem.set(f"{{{ANDROID_NS}}}requestLegacyExternalStorage", "true")
+              app_elem.set(f"{{{ANDROID_NS}}}networkSecurityConfig", "@xml/network_security_config")
 
               # Ensure MainActivity is exported, singleTask, and declares Video & Audio ACTION_VIEW intent-filters
               main_activity = None
@@ -557,6 +559,17 @@ jobs:
                   '    <external-cache-path name="apk_updates" path="updates/" />\n'
                   '    <cache-path name="internal_updates" path="updates/" />\n'
                   '</paths>\n'
+              )
+
+          with open("android/app/src/main/res/xml/network_security_config.xml", "w", encoding="utf-8") as nsc_fh:
+              nsc_fh.write(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<network-security-config>\n'
+                  '    <base-config cleartextTrafficPermitted="false" />\n'
+                  '    <domain-config cleartextTrafficPermitted="true">\n'
+                  '        <domain includeSubdomains="false">127.0.0.1</domain>\n'
+                  '    </domain-config>\n'
+                  '</network-security-config>\n'
               )
 
           ET.indent(tree, space="    ")

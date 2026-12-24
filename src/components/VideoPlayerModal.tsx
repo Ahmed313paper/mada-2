@@ -88,6 +88,7 @@ import {
   clearNativeMusicMediaSession,
   getNativeDeviceVolume,
   isNativeAndroidOrIOS,
+  resolveNativeLocalStreamUrl,
   setNativeDeviceVolume,
   setNativeImmersiveMode,
   setNativeScreenOrientation,
@@ -398,6 +399,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   } | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
+  const [videoErrorCode, setVideoErrorCode] = useState<number | null>(null);
+  const [resolvedVideoSrc, setResolvedVideoSrc] = useState<string>('');
 
   const appliedInitialSeekRef = useRef(false);
   const hudTimerRef = useRef<number | null>(null);
@@ -678,6 +681,35 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [isPlayerOpen]);
 
   useEffect(() => {
+    if (!item) {
+      setResolvedVideoSrc('');
+      return;
+    }
+    const shouldBridge =
+      isNativeAndroidOrIOS() &&
+      !item.isStream &&
+      Boolean(item.contentUri || item.filePath || item.uri.includes('/_capacitor_file_/'));
+    if (!shouldBridge) {
+      setResolvedVideoSrc(item.uri);
+      return;
+    }
+    let cancelled = false;
+    setResolvedVideoSrc('');
+    void resolveNativeLocalStreamUrl({
+      contentUri: item.contentUri,
+      filePath: item.filePath,
+      uri: item.uri,
+      mimeType: item.mimeType,
+    }).then((streamUrl) => {
+      if (cancelled) return;
+      setResolvedVideoSrc(streamUrl || item.uri);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [item?.id, item?.uri, item?.contentUri, item?.filePath, item?.isStream, item?.mimeType]);
+
+  useEffect(() => {
     return () => {
       if (fadePauseTimerRef.current !== null) window.clearTimeout(fadePauseTimerRef.current);
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
@@ -696,6 +728,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setIsFirstFrameReady(false);
     setScrubPreviewTime(null);
     setHasError(false);
+    setVideoErrorCode(null);
     setNoticeBanner(null);
     setVideoDimensions(null);
     setQuickStreamError(null);
@@ -1763,8 +1796,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         ) : hasError ? (
           <div className="px-6 text-center max-w-md space-y-3">
-            <p className="text-sm text-rose-400 font-medium">{t.player.streamError}</p>
-            <p className="text-xs text-zinc-400 break-all">{item.uri}</p>
+            <p className="text-sm text-rose-400 font-medium">
+              {videoErrorCode !== null
+                ? `${t.player.streamError} (MediaError code ${videoErrorCode})`
+                : t.player.streamError}
+            </p>
+            <p className="text-xs text-zinc-400 break-all">{resolvedVideoSrc || item.uri}</p>
           </div>
         ) : (
           <div
@@ -1775,7 +1812,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           >
             <video
               ref={videoRef}
-              src={item.uri}
+              src={resolvedVideoSrc || undefined}
               poster={BLACK_POSTER_DATA_URI}
               playsInline
               preload="auto"
@@ -1806,7 +1843,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onSelectPlaylistIndex(playlistQueue.index + 1);
                 }
               }}
-              onError={() => {
+              onError={(e) => {
+                setVideoErrorCode(e.currentTarget.error?.code ?? null);
                 setIsFirstFrameReady(true);
                 setHasError(true);
               }}

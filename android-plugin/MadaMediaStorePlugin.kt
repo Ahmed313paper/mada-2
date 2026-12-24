@@ -733,6 +733,51 @@ class MadaMediaStorePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getLocalStreamUrl(call: PluginCall) {
+        val rawContentUri = (call.getString("contentUri") ?: "").trim()
+        val rawFilePath = (call.getString("filePath") ?: "").trim()
+        val rawUri = (call.getString("uri") ?: "").trim()
+        val mimeType = (call.getString("mimeType") ?: "video/mp4").trim().ifBlank { "video/mp4" }
+
+        val resolvedContentUri = resolveMediaContentUri(rawContentUri, rawFilePath, rawUri)
+        val fallbackPath = when {
+            rawFilePath.isNotBlank() -> rawFilePath
+            rawUri.startsWith("file://") -> Uri.parse(rawUri).path.orEmpty()
+            rawUri.contains("/_capacitor_file_/") -> rawUri.substringAfter("/_capacitor_file_")
+            else -> ""
+        }
+
+        val finalContentUri = resolvedContentUri ?: if (fallbackPath.isNotBlank()) {
+            resolveMediaContentUri("", fallbackPath, "")
+        } else {
+            null
+        }
+
+        if (finalContentUri == null && fallbackPath.isBlank()) {
+            call.reject("No resolvable local media URI or file path")
+            return
+        }
+
+        try {
+            val streamUrl = MadaLocalStreamServer
+                .getInstance(context.applicationContext)
+                .register(
+                    contentUri = finalContentUri,
+                    filePath = fallbackPath,
+                    mimeType = mimeType
+                )
+            val result = JSObject()
+            result.put("url", streamUrl)
+            if (finalContentUri != null) {
+                result.put("contentUri", finalContentUri.toString())
+            }
+            call.resolve(result)
+        } catch (ex: Exception) {
+            call.reject("Failed to start local stream server: ${ex.localizedMessage}", ex)
+        }
+    }
+
+    @PluginMethod
     fun hasAllFilesAccess(call: PluginCall) {
         val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
             Environment.isExternalStorageManager()

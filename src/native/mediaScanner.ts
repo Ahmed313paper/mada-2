@@ -171,6 +171,12 @@ export interface MadaMediaStorePluginInterface {
     needsInstallPermission?: boolean;
     filePath?: string;
   }>;
+  getLocalStreamUrl?(options: {
+    contentUri?: string;
+    filePath?: string;
+    uri?: string;
+    mimeType?: string;
+  }): Promise<{ url: string; contentUri?: string }>;
   finishActivity?(): Promise<void>;
   exitApp?(): Promise<void>;
   addListener?(
@@ -755,6 +761,26 @@ export function subscribeApkDownloadProgress(
   return () => {
     window.removeEventListener('mada:apkDownloadProgress', handler);
   };
+}
+
+export async function resolveNativeLocalStreamUrl(options: {
+  contentUri?: string;
+  filePath?: string;
+  uri?: string;
+  mimeType?: string;
+}): Promise<string | null> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.getLocalStreamUrl !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const res = await MadaMediaStore.getLocalStreamUrl(options);
+    return res?.url ? String(res.url) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function finishNativeActivity(): Promise<void> {
