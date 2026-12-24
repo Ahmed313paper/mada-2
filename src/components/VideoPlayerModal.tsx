@@ -852,7 +852,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       activeDsp.bands.some((b) => b !== 0);
 
     const shouldUseGraph =
-      !item.isStream || clampedVol > 100 || clampedDelay > 0 || hasCustomEq;
+      clampedVol > 100 || clampedDelay > 0 || hasCustomEq;
 
     const graph = shouldUseGraph
       ? ensureVideoAudioGraph(el)
@@ -1005,7 +1005,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       window.clearTimeout(fadePauseTimerRef.current);
       fadePauseTimerRef.current = null;
     }
-    const graph = !item?.isStream ? ensureVideoAudioGraph(el) : null;
+    el.muted = false;
+    const hasCustomEq =
+      activeDsp.preset !== 'normal' ||
+      activeDsp.bassBoostDb > 0 ||
+      activeDsp.bands.some((b) => b !== 0);
+    const needsDspGraph = volumePct > 100 || audioDelaySec > 0 || hasCustomEq;
+    const graph =
+      needsDspGraph
+        ? ensureVideoAudioGraph(el)
+        : connectedVideoElRef.current === el && audioCtxRef.current
+          ? {
+              ctx: audioCtxRef.current,
+              delay: delayNodeRef.current,
+              bassFilter: bassFilterRef.current,
+              eqFilters: eqFiltersRef.current,
+              gain: gainNodeRef.current,
+              fadeGain: fadeGainNodeRef.current,
+            }
+          : null;
     if (graph?.fadeGain) {
       if (graph.ctx.state === 'suspended') {
         graph.ctx.resume().catch(() => undefined);
@@ -1813,6 +1831,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <video
               ref={videoRef}
               src={resolvedVideoSrc || undefined}
+              crossOrigin={resolvedVideoSrc.startsWith('http://127.0.0.1') ? 'anonymous' : undefined}
               poster={BLACK_POSTER_DATA_URI}
               playsInline
               preload="auto"

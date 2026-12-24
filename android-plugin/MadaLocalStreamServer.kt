@@ -117,7 +117,6 @@ class MadaLocalStreamServer private constructor(private val appContext: Context)
             val rawPath = parts[1].substringBefore('?')
 
             var rangeHeader: String? = null
-            var originHeader: String? = null
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
@@ -126,18 +125,9 @@ class MadaLocalStreamServer private constructor(private val appContext: Context)
                 val name = line.substring(0, colon).trim().lowercase()
                 val value = line.substring(colon + 1).trim()
                 if (name == "range") rangeHeader = value
-                if (name == "origin") originHeader = value
             }
 
-            val allowOrigin = if (
-                originHeader == "https://localhost" ||
-                originHeader == "http://localhost" ||
-                originHeader == "capacitor://localhost"
-            ) {
-                originHeader
-            } else {
-                "https://localhost"
-            }
+            val allowOrigin = "*"
 
             val out = BufferedOutputStream(socket.getOutputStream(), STREAM_CHUNK_BYTES)
 
@@ -191,6 +181,8 @@ class MadaLocalStreamServer private constructor(private val appContext: Context)
                             append("Content-Type: $resolvedMime\r\n")
                             append("Accept-Ranges: none\r\n")
                             append("Access-Control-Allow-Origin: $allowOrigin\r\n")
+                            append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                            append("Access-Control-Allow-Headers: Range, Content-Type\r\n")
                             append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
                             append("Connection: close\r\n\r\n")
                         }
@@ -238,6 +230,8 @@ class MadaLocalStreamServer private constructor(private val appContext: Context)
                             append("Content-Range: bytes $start-$end/$totalSize\r\n")
                         }
                         append("Access-Control-Allow-Origin: $allowOrigin\r\n")
+                        append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                        append("Access-Control-Allow-Headers: Range, Content-Type\r\n")
                         append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
                         append("Cache-Control: no-store\r\n")
                         append("Connection: close\r\n\r\n")
@@ -353,6 +347,8 @@ class MadaLocalStreamServer private constructor(private val appContext: Context)
             append("Content-Type: text/plain\r\n")
             append("Content-Length: ${message.toByteArray(Charsets.UTF_8).size}\r\n")
             append("Access-Control-Allow-Origin: $allowOrigin\r\n")
+            append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Range, Content-Type\r\n")
             append("Connection: close\r\n\r\n")
             append(message)
         }
