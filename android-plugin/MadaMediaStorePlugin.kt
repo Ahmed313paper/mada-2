@@ -92,12 +92,16 @@ class MadaMediaStorePlugin : Plugin() {
         private const val MIN_DURATION_MS = 100L // 0.1 seconds up to multi-hour files
         const val REQUEST_CODE_TRASH_DELETE = 9402
         const val REQUEST_CODE_ALL_FILES_ACCESS = 9403
+        const val REQUEST_CODE_NATIVE_VIDEO_PLAYER = 9404
 
         @Volatile
         private var pendingTrashDelete: PendingTrashDelete? = null
 
         @Volatile
         private var pendingAllFilesCall: PluginCall? = null
+
+        @Volatile
+        private var pendingNativeVideoCall: PluginCall? = null
 
         @Volatile
         private var activeInstance: MadaMediaStorePlugin? = null
@@ -476,6 +480,30 @@ class MadaMediaStorePlugin : Plugin() {
         }
 
         @JvmStatic
+        fun handleNativeVideoPlayerActivityResult(resultCode: Int, data: Intent?) {
+            val pending = pendingNativeVideoCall ?: return
+            pendingNativeVideoCall = null
+            val result = JSObject()
+            result.put("closed", true)
+            result.put("ok", resultCode == Activity.RESULT_OK)
+            if (data != null) {
+                val posMs = data.getLongExtra(MadaVideoPlayerActivity.RESULT_POSITION_MS, 0L).coerceAtLeast(0L)
+                val durMs = data.getLongExtra(MadaVideoPlayerActivity.RESULT_DURATION_MS, 0L).coerceAtLeast(0L)
+                val rate = data.getFloatExtra(MadaVideoPlayerActivity.RESULT_PLAYBACK_RATE, 1.0f).toDouble()
+                val ended = data.getBooleanExtra(MadaVideoPlayerActivity.RESULT_ENDED, false)
+                val trackId = data.getStringExtra(MadaVideoPlayerActivity.RESULT_TRACK_ID).orEmpty()
+                val err = data.getStringExtra(MadaVideoPlayerActivity.RESULT_ERROR)
+                result.put("positionSec", posMs / 1000.0)
+                result.put("durationSec", durMs / 1000.0)
+                result.put("playbackRate", rate)
+                result.put("ended", ended)
+                if (trackId.isNotEmpty()) result.put("trackId", trackId)
+                if (!err.isNullOrBlank()) result.put("error", err)
+            }
+            pending.resolve(result)
+        }
+
+        @JvmStatic
         fun handleTrashDeleteActivityResult(resultCode: Int) {
             val pending = pendingTrashDelete ?: return
             pendingTrashDelete = null
@@ -728,6 +756,128 @@ class MadaMediaStorePlugin : Plugin() {
                     "window.dispatchEvent(new CustomEvent('mada:nativeAudioState', { detail: $payloadJson }));",
                     null
                 )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun openNativeVideoPlayer(call: PluginCall) {
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.reject("Activity unavailable")
+            return
+        }
+
+        val rawContentUri = (call.getString("contentUri") ?: "").trim()
+        val rawFilePath = (call.getString("filePath") ?: "").trim()
+        val rawUri = (call.getString("uri") ?: "").trim()
+        val title = (call.getString("title") ?: "").trim()
+        val mimeType = (call.getString("mimeType") ?: "video/*").trim().ifBlank { "video/*" }
+        val startTimeSec = (call.getDouble("startTimeSec") ?: 0.0).coerceAtLeast(0.0)
+        val playbackRate = (call.getDouble("playbackRate") ?: 1.0).toFloat().coerceIn(0.25f, 4.0f)
+        val subtitleUri = (call.getString("subtitleUri") ?: "").trim()
+        val subtitleText = call.getString("subtitleText") ?: ""
+        val trackId = (call.getString("trackId") ?: "").trim()
+
+        // Prefer MediaStore content:// URI over raw POSIX paths to avoid Scoped Storage EACCES
+        val resolvedContentUri = resolveMediaContentUri(rawContentUri, rawFilePath, rawUri)
+        val contentUriStr = resolvedContentUri?.toString() ?: rawContentUri
+
+        if (contentUriStr.isBlank() && rawFilePath.isBlank() && rawUri.isBlank()) {
+            call.reject("No video URI provided")
+            return
+        }
+
+        pendingNativeVideoCall?.let { previous ->
+            val cancelled = JSObject().apply {
+                put("closed", true)
+                put("ok", false)
+            }
+            previous.resolve(cancelled)
+        }
+        pendingNativeVideoCall = call
+
+        targetActivity.runOnUiThread {
+            try {
+                val launchIntent = Intent(targetActivity, MadaVideoPlayerActivity::class.java).apply {
+                    putExtra(MadaVideoPlayerActivity.EXTRA_CONTENT_URI, contentUriStr)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_FILE_PATH, rawFilePath)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_URI, rawUri)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_TITLE, title)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_MIME_TYPE, mimeType)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_START_POSITION_MS, Math.round(startTimeSec * 1000.0))
+                    putExtra(MadaVideoPlayerActivity.EXTRA_PLAYBACK_RATE, playbackRate)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_SUBTITLE_URI, subtitleUri)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_SUBTITLE_TEXT, subtitleText)
+                    putExtra(MadaVideoPlayerActivity.EXTRA_TRACK_ID, trackId)
+                }
+                @Suppress("DEPRECATION")
+                targetActivity.startActivityForResult(launchIntent, REQUEST_CODE_NATIVE_VIDEO_PLAYER)
+            } catch (ex: Exception) {
+                pendingNativeVideoCall = null
+                call.reject("Failed to launch native Media3 player: ${ex.localizedMessage}", ex)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun openInSystemPlayer(call: PluginCall) {
+        val targetActivity = activity
+        if (targetActivity == null) {
+            call.reject("Activity unavailable")
+            return
+        }
+
+        val rawContentUri = (call.getString("contentUri") ?: "").trim()
+        val rawFilePath = (call.getString("filePath") ?: "").trim()
+        val rawUri = (call.getString("uri") ?: "").trim()
+        val mimeType = (call.getString("mimeType") ?: "video/*").trim().ifBlank { "video/*" }
+
+        val resolvedContentUri = resolveMediaContentUri(rawContentUri, rawFilePath, rawUri)
+        val playableUri: Uri? = when {
+            resolvedContentUri != null -> resolvedContentUri
+            rawFilePath.isNotBlank() && File(rawFilePath).exists() -> runCatching {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(rawFilePath)
+                )
+            }.getOrElse { Uri.fromFile(File(rawFilePath)) }
+            rawUri.startsWith("content://") || rawUri.startsWith("http://") || rawUri.startsWith("https://") -> Uri.parse(rawUri)
+            rawUri.startsWith("file://") -> {
+                val p = Uri.parse(rawUri).path
+                if (!p.isNullOrBlank() && File(p).exists()) {
+                    runCatching {
+                        FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            File(p)
+                        )
+                    }.getOrElse { Uri.parse(rawUri) }
+                } else {
+                    Uri.parse(rawUri)
+                }
+            }
+            else -> null
+        }
+
+        if (playableUri == null) {
+            call.reject("Unable to resolve playable URI for system player")
+            return
+        }
+
+        targetActivity.runOnUiThread {
+            try {
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(playableUri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(viewIntent, "فتح بمشغّل النظام")
+                targetActivity.startActivity(chooser)
+                val res = JSObject().apply { put("opened", true) }
+                call.resolve(res)
+            } catch (ex: Exception) {
+                call.reject("Failed to open system player: ${ex.localizedMessage}", ex)
             }
         }
     }

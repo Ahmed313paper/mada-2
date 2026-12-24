@@ -137,7 +137,13 @@ jobs:
           if "androidx.media3:media3-exoplayer" not in app_src:
               app_src = app_src.replace(
                   "dependencies {",
-                  "dependencies {\n    implementation \"androidx.media3:media3-exoplayer:1.4.1\"\n    implementation \"androidx.media3:media3-common:1.4.1\"",
+                  "dependencies {\n    implementation \"androidx.media3:media3-exoplayer:1.4.1\"\n    implementation \"androidx.media3:media3-common:1.4.1\"\n    implementation \"androidx.media3:media3-ui:1.4.1\"",
+                  1,
+              )
+          elif "androidx.media3:media3-ui" not in app_src:
+              app_src = app_src.replace(
+                  "dependencies {",
+                  "dependencies {\n    implementation \"androidx.media3:media3-ui:1.4.1\"",
                   1,
               )
           with open(app_gradle, "w", encoding="utf-8") as fh:
@@ -150,6 +156,7 @@ jobs:
           mkdir -p android/app/src/main/java/com/mirva/mada
           cp android-plugin/MadaMediaStorePlugin.kt android/app/src/main/java/com/mirva/mada/MadaMediaStorePlugin.kt
           cp android-plugin/MadaAudioService.kt android/app/src/main/java/com/mirva/mada/MadaAudioService.kt
+          cp android-plugin/MadaVideoPlayerActivity.kt android/app/src/main/java/com/mirva/mada/MadaVideoPlayerActivity.kt
 
           python3 - <<'PY'
           import os
@@ -214,6 +221,10 @@ jobs:
                   "        }\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_ALL_FILES_ACCESS) {\n"
                   "            MadaMediaStorePlugin.handleAllFilesAccessActivityResult()\n"
+                  "            return\n"
+                  "        }\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_NATIVE_VIDEO_PLAYER) {\n"
+                  "            MadaMediaStorePlugin.handleNativeVideoPlayerActivityResult(resultCode, data)\n"
                   "            return\n"
                   "        }\n"
                   "        super.onActivityResult(requestCode, resultCode, data)\n"
@@ -334,6 +345,10 @@ jobs:
                   "        }\n"
                   "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_ALL_FILES_ACCESS) {\n"
                   "            MadaMediaStorePlugin.handleAllFilesAccessActivityResult();\n"
+                  "            return;\n"
+                  "        }\n"
+                  "        if (requestCode == MadaMediaStorePlugin.REQUEST_CODE_NATIVE_VIDEO_PLAYER) {\n"
+                  "            MadaMediaStorePlugin.handleNativeVideoPlayerActivityResult(resultCode, data);\n"
                   "            return;\n"
                   "        }\n"
                   "        super.onActivityResult(requestCode, resultCode, data);\n"
@@ -524,6 +539,23 @@ jobs:
                   service_elem.set(name_attr, "com.mirva.mada.MadaAudioService")
                   service_elem.set(f"{{{ANDROID_NS}}}exported", "false")
                   service_elem.set(f"{{{ANDROID_NS}}}foregroundServiceType", "mediaPlayback")
+
+              has_video_activity = any(
+                  a.attrib.get(name_attr) == "com.mirva.mada.MadaVideoPlayerActivity"
+                  for a in app_elem.findall("activity")
+              )
+              if not has_video_activity:
+                  vid_act = ET.SubElement(app_elem, "activity")
+                  vid_act.set(name_attr, "com.mirva.mada.MadaVideoPlayerActivity")
+                  vid_act.set(f"{{{ANDROID_NS}}}exported", "false")
+                  vid_act.set(
+                      f"{{{ANDROID_NS}}}configChanges",
+                      "orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden",
+                  )
+                  vid_act.set(
+                      f"{{{ANDROID_NS}}}theme",
+                      "@style/Theme.AppCompat.NoActionBar",
+                  )
 
               # Ensure FileProvider is declared for in-app APK PackageInstaller updates
               file_provider = None

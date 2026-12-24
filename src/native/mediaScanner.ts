@@ -98,6 +98,30 @@ export interface ApkDownloadProgressEvent {
   totalBytes: number;
 }
 
+export interface NativeVideoPlayerPayload {
+  contentUri?: string;
+  filePath?: string;
+  uri?: string;
+  title?: string;
+  mimeType?: string;
+  startTimeSec?: number;
+  playbackRate?: number;
+  subtitleUri?: string;
+  subtitleText?: string;
+  trackId?: string;
+}
+
+export interface NativeVideoPlayerResult {
+  closed: boolean;
+  ok: boolean;
+  positionSec?: number;
+  durationSec?: number;
+  playbackRate?: number;
+  ended?: boolean;
+  trackId?: string;
+  error?: string;
+}
+
 export interface MadaMediaStorePluginInterface {
   scanAllMedia(): Promise<{
     items: NativeMediaRecord[];
@@ -171,6 +195,13 @@ export interface MadaMediaStorePluginInterface {
     needsInstallPermission?: boolean;
     filePath?: string;
   }>;
+  openNativeVideoPlayer?(options: NativeVideoPlayerPayload): Promise<NativeVideoPlayerResult>;
+  openInSystemPlayer?(options: {
+    contentUri?: string;
+    filePath?: string;
+    uri?: string;
+    mimeType?: string;
+  }): Promise<{ opened: boolean }>;
   finishActivity?(): Promise<void>;
   exitApp?(): Promise<void>;
   addListener?(
@@ -755,6 +786,42 @@ export function subscribeApkDownloadProgress(
   return () => {
     window.removeEventListener('mada:apkDownloadProgress', handler);
   };
+}
+
+export async function openNativeVideoPlayer(
+  options: NativeVideoPlayerPayload
+): Promise<NativeVideoPlayerResult | null> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.openNativeVideoPlayer !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    return await MadaMediaStore.openNativeVideoPlayer(options);
+  } catch {
+    return null;
+  }
+}
+
+export async function openVideoInSystemPlayer(options: {
+  contentUri?: string;
+  filePath?: string;
+  uri?: string;
+  mimeType?: string;
+}): Promise<boolean> {
+  if (
+    !isNativeAndroidOrIOS() ||
+    typeof MadaMediaStore.openInSystemPlayer !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const res = await MadaMediaStore.openInSystemPlayer(options);
+    return Boolean(res.opened);
+  } catch {
+    return false;
+  }
 }
 
 export async function finishNativeActivity(): Promise<void> {
